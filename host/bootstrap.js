@@ -5,8 +5,7 @@
 //
 // Module resolution follows Node.js for what addon packages use: relative
 // and absolute paths, extensions .js/.json/.node, directories (package.json
-// "main", index.*), node_modules lookup, builtin modules. ES modules,
-// "exports" maps and conditional exports are not supported.
+// "main", index.*), CommonJS package exports, and builtin modules.
 (function bootstrap(natives) {
   'use strict';
 
@@ -115,6 +114,68 @@
     return err;
   }
 
+  function requireTarget(target) {
+    if (typeof target === 'string' || target === null) return target;
+    if (Array.isArray(target)) {
+      for (const item of target) {
+        const resolved = requireTarget(item);
+        if (resolved !== undefined) return resolved;
+      }
+    } else if (target && typeof target === 'object') {
+      for (const condition of Object.keys(target)) {
+        if (['node', 'require', 'default', 'node-addons'].includes(condition)) {
+          const resolved = requireTarget(target[condition]);
+          if (resolved !== undefined) return resolved;
+        }
+      }
+    }
+  }
+
+  function packageExport(modulesDir, request) {
+    const parts = request.split('/');
+    const name = parts.splice(0, request.startsWith('@') ? 2 : 1).join('/');
+    const root = join(modulesDir, name);
+    const manifest = join(root, 'package.json');
+    if (natives.stat(manifest) !== 1) return undefined;
+    const {exports} = JSON.parse(natives.readFile(manifest));
+    if (exports == null) return undefined;
+    const subpath = parts.length ? './' + parts.join('/') : '.';
+    let target;
+    if (typeof exports === 'object' && Object.keys(exports).some(k => k.startsWith('.'))) {
+      target = requireTarget(exports[subpath]);
+      if (target === undefined) {
+        for (const key of Object.keys(exports).filter(k => k.includes('*')).sort((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length)) {
+          const [prefix, suffix] = key.split('*');
+          if (subpath.startsWith(prefix) && subpath.endsWith(suffix)) {
+            const value = requireTarget(exports[key]);
+            const match = subpath.slice(prefix.length, subpath.length - suffix.length);
+            target = typeof value === 'string' ? value.replaceAll('*', () => match) : value;
+            break;
+          }
+        }
+      }
+    } else if (subpath === '.') target = requireTarget(exports);
+    if (typeof target !== 'string') {
+      const error = new Error('Package subpath ' + subpath + ' is not exported by ' + name);
+      error.code = 'ERR_PACKAGE_PATH_NOT_EXPORTED';
+      throw error;
+    }
+    if (!target.startsWith('./') || target.slice(2).split(/[\\/]/).some(p => ['..', '.', 'node_modules'].includes(p))) {
+      const error = new Error('Invalid package export target: ' + target);
+      error.code = 'ERR_INVALID_PACKAGE_TARGET';
+      throw error;
+    }
+    return tryFile(join(root, target));
+  }
+
+  function nodeModulePaths(base) {
+    const dirs = [];
+    for (let dir = base; ; dir = dirname(dir)) {
+      if (!/[\\/]node_modules$/.test(dir)) dirs.push(join(dir, 'node_modules'));
+      if (dirname(dir) === dir) return dirs;
+    }
+  }
+
   function resolveFilename(request, parent) {
     if (typeof request !== 'string' || request === '') {
       const err = new TypeError('The "id" argument must be a non-empty string');
@@ -123,6 +184,7 @@
     }
     const bare = request.startsWith('node:') ? request.slice(5) : request;
     if (bare in builtins) return bare;
+    if (request.startsWith('node:')) throw notFound(request, parent);
     const base = parent ? parent.path : natives.cwd();
     const relative = request === '.' || request === '..' ||
                      (isWindows ? /^\.\.?[\\/]/ : /^\.\.?\//).test(request);
@@ -134,7 +196,13 @@
     }
     for (let dir = base; ; dir = dirname(dir)) {
       if (!/[\\/]node_modules$/.test(dir)) {
-        const candidate = join(join(dir, 'node_modules'), request);
+        const modulesDir = join(dir, 'node_modules');
+        const exported = packageExport(modulesDir, request);
+        if (exported !== undefined) {
+          if (exported) return exported;
+          throw notFound(request, parent);
+        }
+        const candidate = join(modulesDir, request);
         const f = tryExtensions(candidate) || tryDirectory(candidate);
         if (f) return f;
       }
@@ -149,7 +217,20 @@
     function require(id) {
       return loadModule(id, module);
     }
-    require.resolve = (id) => resolveFilename(id, module);
+    require.resolve = (id, options) => {
+      if (!options?.paths) return resolveFilename(id, module);
+      for (const path of options.paths) {
+        try { return resolveFilename(id, {path, filename: module.filename}); }
+        catch (err) { if (err.code !== 'MODULE_NOT_FOUND') throw err; }
+      }
+      throw notFound(id, module);
+    };
+    require.resolve.paths = id => {
+      if (id.replace(/^node:/, '') in builtins) return null;
+      if (/^\.\.?[\\/]/.test(id)) return [module.path];
+      return nodeModulePaths(module.path);
+    };
+    require.extensions = Module._extensions;
     require.cache = cache;
     require.main = mainModule;
     return require;
@@ -173,13 +254,8 @@
     const module = new Module(filename, parent);
     cache[filename] = module;
     try {
-      if (filename.endsWith('.node')) {
-        module.exports = natives.loadAddon(filename);
-      } else if (filename.endsWith('.json')) {
-        module.exports = JSON.parse(natives.readFile(filename));
-      } else {
-        compileAndRun(module, natives.readFile(filename));
-      }
+      const ext = filename.slice(filename.lastIndexOf('.'));
+      (Module._extensions[ext] || Module._extensions['.js'])(module, filename);
     } catch (e) {
       delete cache[filename];
       throw e;
@@ -188,8 +264,18 @@
     return module.exports;
   }
 
-  builtins.module = {
+  Module.prototype._compile = function (source) { compileAndRun(this, source); };
+  Module._extensions = {
+    '.js': (module, filename) => module._compile(natives.readFile(filename), filename),
+    '.json': (module, filename) => { module.exports = JSON.parse(natives.readFile(filename)); },
+    '.node': (module, filename) => { module.exports = natives.loadAddon(filename); },
+  };
+  Object.assign(Module, {
+    Module,
     builtinModules: ['module'],
+    isBuiltin: id => typeof id === 'string' && id.replace(/^node:/, '') in builtins,
+    _nodeModulePaths: nodeModulePaths,
+    _resolveFilename: (id, parent) => resolveFilename(id, parent && {path: dirname(parent.filename), filename: parent.filename}),
     createRequire(filename) {
       return makeRequire(new Module(resolvePath(natives.cwd(), filename), null));
     },
@@ -199,7 +285,8 @@
       builtins[name] = exports;
       if (!this.builtinModules.includes(name)) this.builtinModules.push(name);
     },
-  };
+  });
+  builtins.module = Module;
 
   // -------------------------------------------------------------- process
   const listeners = Object.create(null);
@@ -224,6 +311,7 @@
       return env;
     })(),
     platform: natives.platform,
+    arch: natives.arch,
     execPath: natives.execPath,
     // Same as napi_get_node_version: the Node.js release whose Node-API
     // behaviour is reproduced (process.versions.node is not set, so that
@@ -265,6 +353,12 @@
       return process;
     },
     listeners(event) { return (listeners[event] || []).slice(); },
+    removeAllListeners(event) {
+      if (event === undefined) {
+        for (const name of Reflect.ownKeys(listeners)) delete listeners[name];
+      } else delete listeners[event];
+      return this;
+    },
     emit(event, ...args) {
       const list = listeners[event];
       if (!list || list.length === 0) return false;
@@ -807,6 +901,16 @@
   builtins.events = Emitter;
   Emitter.EventEmitter = Emitter;
   builtins.module.builtinModules.push('child_process', 'events');
+
+  let desktopInstalled = false;
+  Module.enableDesktopCompatibility = () => {
+    if (desktopInstalled) return;
+    const assertModule = new Module('assert', null);
+    compileAndRun(assertModule, natives.assertSource);
+    Module.registerBuiltin('assert', assertModule.exports);
+    natives.platformInstaller()(builtins, natives, process);
+    desktopInstalled = true;
+  };
 
   // -r / --require (command line, NODE_OPTIONS): loaded before the main
   // module, relative to the current directory.

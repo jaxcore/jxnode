@@ -168,6 +168,9 @@ function(qjsnapi_embed input name)
 endfunction()
 qjsnapi_embed(src/buffer.js buffer_js)
 qjsnapi_embed(host/bootstrap.js bootstrap_js)
+qjsnapi_embed(host/vendor/path.js path_js)
+qjsnapi_embed(host/platform.js platform_js)
+qjsnapi_embed(test/node/common/assert.js assert_js)
 
 add_library(qjsnapi STATIC ${QJSNAPI_SOURCES}
                            "${QJSNAPI_GENERATED_DIR}/buffer_js.h")
@@ -215,7 +218,10 @@ endif()
 set(CMAKE_C_LINK_LIBRARY_USING_QJSNAPI_WHOLE_ARCHIVE_SUPPORTED TRUE)
 
 add_executable(quickjs-napi host/main.c host/spawn.c
-                            "${QJSNAPI_GENERATED_DIR}/bootstrap_js.h")
+                            "${QJSNAPI_GENERATED_DIR}/bootstrap_js.h"
+                            "${QJSNAPI_GENERATED_DIR}/path_js.h"
+                            "${QJSNAPI_GENERATED_DIR}/platform_js.h"
+                            "${QJSNAPI_GENERATED_DIR}/assert_js.h")
 target_include_directories(quickjs-napi PRIVATE "${QJSNAPI_GENERATED_DIR}")
 set_target_properties(quickjs-napi PROPERTIES C_STANDARD 17 ENABLE_EXPORTS ON)
 target_link_libraries(

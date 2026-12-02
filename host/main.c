@@ -82,6 +82,9 @@
 #define QN_LEAK_SANITIZER 0
 #endif
 
+#include "assert_js.h"
+#include "platform_js.h"
+#include "path_js.h"
 #include "bootstrap_js.h" /* generated: qn_bootstrap_js, qn_bootstrap_js_len */
 #include "qjsnapi.h"
 #include "spawn.h"
@@ -216,6 +219,27 @@ static JSValue throw_errno(JSContext *ctx, const char *op, const char *path,
   return JS_Throw(ctx, e);
 }
 
+static JSValue native_access(JSContext *ctx, JSValueConst this_val, int argc,
+                             JSValueConst *argv) {
+  int32_t mode;
+  if (JS_ToInt32(ctx, &mode, argv[1])) return JS_EXCEPTION;
+  const char *path = JS_ToCString(ctx, argv[0]);
+  if (!path) return JS_EXCEPTION;
+  uv_fs_t req;
+  int r = uv_fs_access(NULL, &req, path, mode, NULL);
+  uv_fs_req_cleanup(&req);
+  JSValue result = r < 0 ? throw_errno(ctx, "access", path, -r) : JS_UNDEFINED;
+  JS_FreeCString(ctx, path);
+  return result;
+}
+
+static JSValue native_error_name(JSContext *ctx, JSValueConst this_val, int argc,
+                                 JSValueConst *argv) {
+  int32_t code;
+  if (JS_ToInt32(ctx, &code, argv[0])) return JS_EXCEPTION;
+  return JS_NewString(ctx, uv_err_name(code));
+}
+
 static JSValue native_stat(JSContext *ctx, JSValueConst this_val, int argc,
                            JSValueConst *argv) {
   (void)this_val;
@@ -302,6 +326,17 @@ static JSValue native_compile(JSContext *ctx, JSValueConst this_val, int argc,
   JS_FreeCString(ctx, filename);
   JS_FreeCString(ctx, src);
   return r;
+}
+
+/* A QuickJS function retains its realm. Calling this evaluator from the
+ * parent runs JS_Eval against the child's globals and intrinsics. */
+static JSValue native_realm_eval(JSContext *ctx, JSValueConst this_val,
+                                 int argc, JSValueConst *argv) {
+  JSContext *realm = JS_NewContext(JS_GetRuntime(ctx));
+  if (!realm) return JS_ThrowOutOfMemory(ctx);
+  JSValue eval = JS_NewCFunction(realm, native_compile, "evaluate", 2);
+  JS_FreeContext(realm);
+  return eval;
 }
 
 static JSValue native_load_addon(JSContext *ctx, JSValueConst this_val,
@@ -474,12 +509,44 @@ extern char **environ;
 static char **host_environ(void) { return environ; }
 #endif
 
+/* Resolve the embedded platform modules in this runtime, without a disk loader. */
+static JSValue platform_installer(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv) {
+  if (!js_init_module_os(ctx, "jx:os") || !js_init_module_std(ctx, "jx:std") ||
+      !js_init_module_bjson(ctx, "jx:bjson"))
+    return JS_EXCEPTION;
+  int flags = JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY;
+  JSValue path = JS_Eval(ctx, (const char *)qn_path_js, qn_path_js_len,
+                         "jx:path", flags);
+  if (JS_IsException(path)) return path;
+  JS_FreeValue(ctx, path);
+  JSValue mod = JS_Eval(ctx, (const char *)qn_platform_js, qn_platform_js_len,
+                        "jx:platform", flags);
+  if (JS_IsException(mod)) return mod;
+  JSValue evaluated = js_std_await(ctx, JS_EvalFunction(ctx, JS_DupValue(ctx, mod)));
+  if (JS_IsException(evaluated)) {
+    JS_FreeValue(ctx, mod);
+    return evaluated;
+  }
+  JS_FreeValue(ctx, evaluated);
+  JSValue ns = JS_GetModuleNamespace(ctx, JS_VALUE_GET_PTR(mod));
+  JS_FreeValue(ctx, mod);
+  JSValue install = JS_GetPropertyStr(ctx, ns, "install");
+  JS_FreeValue(ctx, ns);
+  return install;
+}
+
 static JSValue make_natives(JSContext *ctx, int argc, char **argv) {
   JSValue n = JS_NewObject(ctx);
   if (JS_IsException(n)) return n;
+  JS_SetPropertyStr(ctx, n, "assertSource", JS_NewStringLen(ctx, (const char *)qn_assert_js, qn_assert_js_len));
+  set_fn(ctx, n, "platformInstaller", platform_installer, 0);
+  set_fn(ctx, n, "access", native_access, 2);
+  set_fn(ctx, n, "errName", native_error_name, 1);
   set_fn(ctx, n, "stat", native_stat, 1);
   set_fn(ctx, n, "realpath", native_realpath, 1);
   set_fn(ctx, n, "readFile", native_read_file, 1);
+  set_fn(ctx, n, "realmEvaluator", native_realm_eval, 0);
   set_fn(ctx, n, "compile", native_compile, 2);
   set_fn(ctx, n, "loadAddon", native_load_addon, 1);
   set_fn(ctx, n, "cwd", native_cwd, 0);
@@ -499,6 +566,13 @@ static JSValue make_natives(JSContext *ctx, int argc, char **argv) {
   snprintf(node_version, sizeof(node_version), "%u.%u.%u", nv->major,
            nv->minor, nv->patch);
   JS_SetPropertyStr(ctx, n, "nodeVersion", JS_NewString(ctx, node_version));
+  uv_utsname_t uname;
+  if (uv_os_uname(&uname) == 0) {
+    const char *arch = uname.machine;
+    if (strcmp(arch, "x86_64") == 0 || strcmp(arch, "AMD64") == 0) arch = "x64";
+    else if (strcmp(arch, "aarch64") == 0) arch = "arm64";
+    JS_SetPropertyStr(ctx, n, "arch", JS_NewString(ctx, arch));
+  }
   JS_SetPropertyStr(ctx, n, "platform", JS_NewString(ctx, platform_name()));
   JS_SetPropertyStr(ctx, n, "quickjsVersion", JS_NewString(ctx, QJS_VERSION_STR));
   JS_SetPropertyStr(ctx, n, "napiVersion",

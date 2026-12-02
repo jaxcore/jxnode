@@ -1,6 +1,6 @@
 # jxnode
 
-jxnode is a fork of [quickjs-napi](https://github.com/napi-bindings/quickjs-napi). The fork’s changes are limited to building and linking the Node-API host and embedding libraries against Jaxcore JS, including the bridge adaptations required by its QuickJS C API.
+jxnode is a fork of [quickjs-napi](https://github.com/napi-bindings/quickjs-napi). It builds the Node-API host and embedding libraries against Jaxcore JS. An optional desktop compatibility layer runs a pinned upstream Jest CLI in a single Jaxcore JS process.
 
 The executable is called `quickjs-napi`. It loads native Node-API addons and provides the upstream CommonJS loader and subset of Node builtins.
 
@@ -17,6 +17,24 @@ node -e "console.log(require('./build-command/addons/hello.node').hello())"
 ```
 
 Both commands print `world` using the same compiled addon. Set `QJSNAPI_QUICKJS_DIR` to use a different Jaxcore JS checkout. CMake downloads libuv v1.51.0 unless `FETCHCONTENT_SOURCE_DIR_LIBUV` points to a local copy. The reference tests target Node.js 22.23.4. If another Node version is on PATH, pass `-DQJSNAPI_NODE=/absolute/path/to/node` when configuring. The upstream documentation below describes the original QuickJS build and its test baseline.
+
+## Run the Jest compatibility test
+
+Build the host as above. From the repository root:
+
+```sh
+cd test/compat/jest
+npm ci --ignore-scripts
+python3 verify.py
+```
+
+npm installs the locked dependencies. The verifier starts the published Jest 30.4.2 CLI directly under Jaxcore JS with an empty executable search path. It checks exit 0 for a passing asynchronous assertion, then exit 1 and the source location for an intentional assertion failure. To see the full Jest report directly from the fixture directory:
+
+```sh
+../../../build-command/quickjs-napi -r jxnode-node-compat node_modules/jest/bin/jest.js --runInBand --no-cache
+```
+
+The preload supplies desktop Node APIs used by Jest, including streams and hashing. Jest uses its native resolver addon, discovers the fixture, and evaluates the CommonJS test in a separate QuickJS realm. The verified configuration uses the Node test environment, serial execution, plain JavaScript, and a separate cache directory for QuickJS serialization. Async local storage in this prototype supports a single outstanding scope per instance. Parallel workers, overlapping async contexts, ESM suites, source transforms, and coverage are outside the verified configuration.
 
 ## Upstream status
 

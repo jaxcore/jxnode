@@ -1,0 +1,11 @@
+{
+  "name": "jxnode-node-compat",
+  "version": "0.0.0",
+  "private": true,
+  "main": "index.cjs",
+  "dependencies": {
+    "events": "3.3.0",
+    "readable-stream": "4.7.0",
+    "@noble/hashes": "1.8.0"
+  }
+}

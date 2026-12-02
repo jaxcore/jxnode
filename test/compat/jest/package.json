@@ -1,0 +1,8 @@
+{
+  "name": "jxnode-jest-compat",
+  "private": true,
+  "devDependencies": {
+    "jest": "30.4.2",
+    "jxnode-node-compat": "file:../../../host/node-compat"
+  }
+}
