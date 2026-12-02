@@ -1,6 +1,8 @@
-# quickjs-napi for Jaxcore JS
+# jxnode
 
-This local fork builds the quickjs-napi desktop host and embedding libraries against the sibling Jaxcore JS source tree. Native addons use the Node-API ABI. The host provides its own CommonJS loader and a subset of Node builtins.
+jxnode is a fork of [quickjs-napi](https://github.com/napi-bindings/quickjs-napi). The fork’s changes are limited to building and linking the Node-API host and embedding libraries against Jaxcore JS, including the bridge adaptations required by its QuickJS C API.
+
+The executable is called `quickjs-napi`. It loads native Node-API addons and provides the upstream CommonJS loader and subset of Node builtins.
 
 ## Build and run on macOS
 
@@ -16,7 +18,7 @@ node -e "console.log(require('./build-command/addons/hello.node').hello())"
 
 Both commands print `world` using the same compiled addon. Set `QJSNAPI_QUICKJS_DIR` to use a different Jaxcore JS checkout. CMake downloads libuv v1.51.0 unless `FETCHCONTENT_SOURCE_DIR_LIBUV` points to a local copy. The reference tests target Node.js 22.23.4. If another Node version is on PATH, pass `-DQJSNAPI_NODE=/absolute/path/to/node` when configuring. The upstream documentation below describes the original QuickJS build and its test baseline.
 
-## Status
+## Upstream status
 
 Milestone **M6** in progress (real-world conformance). Done: M1 values,
 strings, objects, properties, functions, classes, errors; M2 references,
