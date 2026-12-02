@@ -134,7 +134,7 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_is_error(napi_env env,
   CHECK_ENV_NOT_IN_GC(env);
   CHECK_ARG(env, value);
   CHECK_ARG(env, result);
-  *result = JS_IsError(env->ctx, qn_value(value)) != 0;
+  *result = JS_IsError(qn_value(value)) != 0;
   return qn_clear_last_error(env);
 }
 

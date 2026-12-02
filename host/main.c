@@ -337,8 +337,9 @@ static JSValue native_exit(JSContext *ctx, JSValueConst this_val, int argc,
   g_exit_code = code;
   if (g_loop) uv_stop(g_loop);
   JS_ThrowInternalError(ctx, "process.exit(%d)", (int)code);
-  JS_SetUncatchableException(ctx, 1);
-  return JS_EXCEPTION;
+  JSValue error = JS_GetException(ctx);
+  JS_SetUncatchableError(ctx, error);
+  return JS_Throw(ctx, error);
 }
 
 /* global.gc(). Two passes: QuickJS drops the WeakMap entries of dead keys
@@ -593,7 +594,7 @@ typedef struct rejection {
 static rejection *g_rejections;
 
 static void rejection_tracker(JSContext *ctx, JSValueConst promise,
-                              JSValueConst reason, JS_BOOL is_handled,
+                              JSValueConst reason, bool is_handled,
                               void *opaque) {
   (void)opaque;
   if (!is_handled) {

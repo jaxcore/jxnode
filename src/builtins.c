@@ -588,7 +588,7 @@ static napi_status bigint64(napi_env env, napi_value value, uint64_t *result,
   CHECK_ARG(env, lossless);
   JSContext *ctx = env->ctx;
   JSValue v = qn_value(value);
-  RETURN_STATUS_IF_FALSE(env, JS_IsBigInt(ctx, v), napi_bigint_expected);
+  RETURN_STATUS_IF_FALSE(env, JS_IsBigInt(v), napi_bigint_expected);
   int64_t bits = 0;
   if (JS_ToBigInt64(ctx, &bits, v) < 0) {
     JS_FreeValue(ctx, JS_GetException(ctx));
@@ -596,7 +596,7 @@ static napi_status bigint64(napi_env env, napi_value value, uint64_t *result,
   }
   JSValue back = is_signed ? JS_NewBigInt64(ctx, bits)
                            : JS_NewBigUint64(ctx, (uint64_t)bits);
-  *lossless = JS_StrictEq(ctx, back, v);
+  *lossless = JS_IsStrictEqual(ctx, back, v);
   JS_FreeValue(ctx, back);
   *result = (uint64_t)bits;
   return qn_clear_last_error(env);
@@ -629,7 +629,7 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_get_value_bigint_words(
   CHECK_ARG(env, word_count);
   JSContext *ctx = env->ctx;
   JSValue v = qn_value(value);
-  RETURN_STATUS_IF_FALSE(env, JS_IsBigInt(ctx, v), napi_bigint_expected);
+  RETURN_STATUS_IF_FALSE(env, JS_IsBigInt(v), napi_bigint_expected);
   bool count_only = sign_bit == NULL && words == NULL;
   if (!count_only) {
     CHECK_ARG(env, sign_bit);

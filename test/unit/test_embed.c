@@ -253,7 +253,7 @@ int main(void) {
   JSValue again;
   EXPECT(qjsnapi_init_static_addon(host, "static:test", init, 10, &again) ==
          0);
-  EXPECT(JS_StrictEq(ctx, exports, again));
+  EXPECT(JS_IsStrictEqual(ctx, exports, again));
   JS_FreeValue(ctx, again);
   JS_FreeValue(ctx, exports);
 

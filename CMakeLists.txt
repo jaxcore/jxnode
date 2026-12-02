@@ -19,7 +19,7 @@ option(QJSNAPI_BUILD_SHARED
 # Recorded in BUILDINFO.txt of the installed tree (set by the release workflow).
 set(QJSNAPI_QUICKJS_BUILD_REF
     ""
-    CACHE STRING "Tag or commit of quickjs-build, for BUILDINFO.txt")
+    CACHE STRING "Revision of Jaxcore JS, for BUILDINFO.txt")
 
 # The shared library contains QuickJS and libuv: every object must be
 # position-independent, theirs included.
@@ -28,13 +28,8 @@ if(QJSNAPI_BUILD_SHARED)
 endif()
 
 set(QJSNAPI_QUICKJS_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/../quickjs-build"
-    CACHE PATH "Source tree of quickjs-build (QuickJS 2026-06-04)")
-set(QJSNAPI_QUICKJS_LIBRARY
-    ""
-    CACHE FILEPATH
-          "Prebuilt libqjs.a, used only when QJSNAPI_QUICKJS_DIR has no sources")
-
+    "${CMAKE_CURRENT_SOURCE_DIR}/../jaxcore-js"
+    CACHE PATH "Source tree of Jaxcore JS")
 # QuickJS uses GNU C extensions and quickjs-libc relies on MinGW headers:
 # Microsoft Visual C++ (and clang-cl) cannot build it. Fail early with the
 # supported alternatives instead of an error deep inside quickjs.c.
@@ -111,19 +106,6 @@ endif()
 # QuickJS
 # ------------------------------------------------------------------------------
 if(EXISTS "${QJSNAPI_QUICKJS_DIR}/CMakeLists.txt")
-  # The vendored headers in include/ must match the engine being linked:
-  # a different quickjs.h means a different JSValue ABI.
-  foreach(_hdr quickjs.h quickjs-libc.h)
-    file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/include/${_hdr}" _ours)
-    file(SHA256 "${QJSNAPI_QUICKJS_DIR}/include/${_hdr}" _theirs)
-    if(NOT _ours STREQUAL _theirs)
-      message(
-        FATAL_ERROR
-          "include/${_hdr} differs from ${QJSNAPI_QUICKJS_DIR}/include/${_hdr}.\n"
-          "Copy the header from quickjs-build so both sides agree on the "
-          "QuickJS ABI.")
-    endif()
-  endforeach()
   set(QJS_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
   set(QJS_BUILD_LIBC ON CACHE BOOL "" FORCE)
   add_subdirectory("${QJSNAPI_QUICKJS_DIR}" quickjs EXCLUDE_FROM_ALL)
@@ -146,21 +128,8 @@ if(EXISTS "${QJSNAPI_QUICKJS_DIR}/CMakeLists.txt")
   if(CMAKE_C_COMPILER_ID MATCHES "Clang")
     target_compile_options(qjs PRIVATE $<$<CONFIG:Debug>:-O1>)
   endif()
-elseif(QJSNAPI_QUICKJS_LIBRARY)
-  add_library(qjs STATIC IMPORTED)
-  set_target_properties(qjs PROPERTIES IMPORTED_LOCATION
-                                       "${QJSNAPI_QUICKJS_LIBRARY}")
-  if(UNIX)
-    find_package(Threads REQUIRED)
-    target_link_libraries(qjs INTERFACE m Threads::Threads ${CMAKE_DL_LIBS})
-  elseif(WIN32)
-    target_link_libraries(qjs INTERFACE m pthread)
-  endif()
 else()
-  message(
-    FATAL_ERROR
-      "QuickJS not found: set QJSNAPI_QUICKJS_DIR to the quickjs-build "
-      "sources or QJSNAPI_QUICKJS_LIBRARY to a prebuilt libqjs.a")
+  message(FATAL_ERROR "Set QJSNAPI_QUICKJS_DIR to the Jaxcore JS source directory")
 endif()
 
 # ------------------------------------------------------------------------------
@@ -364,8 +333,8 @@ install(
         include/node_api.h
         include/node_api_types.h
         include/qjsnapi.h
-        include/quickjs.h
-        include/quickjs-libc.h
+        "${QJSNAPI_QUICKJS_DIR}/quickjs.h"
+        "${QJSNAPI_QUICKJS_DIR}/quickjs-libc.h"
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 # uv.h is part of the addon API (node-gyp puts it on the include path too).
 install(DIRECTORY "${libuv_SOURCE_DIR}/include/"
@@ -376,10 +345,8 @@ install(DIRECTORY "${libuv_SOURCE_DIR}/include/"
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})
 set(_qjsnapi_licenses "${libuv_SOURCE_DIR}/LICENSE" libuv.txt
                       "${libuv_SOURCE_DIR}/LICENSE-extra" libuv-extra.txt)
-if(EXISTS "${QJSNAPI_QUICKJS_DIR}/LICENSE.quickjs")
-  list(APPEND _qjsnapi_licenses "${QJSNAPI_QUICKJS_DIR}/LICENSE.quickjs"
-       QuickJS.txt "${QJSNAPI_QUICKJS_DIR}/LICENSE" quickjs-build.txt)
-endif()
+list(APPEND _qjsnapi_licenses "${QJSNAPI_QUICKJS_DIR}/LICENSE" Jaxcore-JS.txt
+     "${QJSNAPI_QUICKJS_DIR}/LICENSE.unicode" Unicode.txt)
 while(_qjsnapi_licenses)
   list(POP_FRONT _qjsnapi_licenses _src _name)
   install(FILES "${_src}" DESTINATION ${CMAKE_INSTALL_DOCDIR}/licenses
@@ -392,12 +359,9 @@ if(DEFINED ZIG_TARGET)
 else()
   set(_qjsnapi_target "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
 endif()
-set(_qjsnapi_quickjs "prebuilt ${QJSNAPI_QUICKJS_LIBRARY}")
-if(EXISTS "${QJSNAPI_QUICKJS_DIR}/VERSION")
-  file(STRINGS "${QJSNAPI_QUICKJS_DIR}/VERSION" _qjsnapi_quickjs LIMIT_COUNT 1)
-endif()
+set(_qjsnapi_quickjs "Jaxcore JS")
 if(QJSNAPI_QUICKJS_BUILD_REF)
-  string(APPEND _qjsnapi_quickjs " (quickjs-build ${QJSNAPI_QUICKJS_BUILD_REF})")
+  string(APPEND _qjsnapi_quickjs " (${QJSNAPI_QUICKJS_BUILD_REF})")
 endif()
 file(
   WRITE "${CMAKE_CURRENT_BINARY_DIR}/BUILDINFO.txt"

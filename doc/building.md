@@ -1,5 +1,8 @@
 # Building
 
+For the local Jaxcore JS fork, follow the [macOS build instructions](../README.md#build-and-run-on-macos). The following describes the upstream quickjs-build configuration.
+
+
 quickjs-napi builds with CMake (3.24 or newer; 3.25 to use the presets) and
 Ninja. It needs the QuickJS sources of `quickjs-build` and fetches libuv at
 configure time.

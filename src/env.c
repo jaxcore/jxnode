@@ -230,7 +230,7 @@ static JSValue *host_values(qjsnapi_host *host, size_t *count) {
 
 _Static_assert(offsetof(qjsnapi_host, buffer_make) -
                        offsetof(qjsnapi_host, function_proto) ==
-                   (1 + QN_ERROR_KIND_COUNT + 21) * sizeof(JSValue),
+                   (1 + QN_ERROR_KIND_COUNT + 22) * sizeof(JSValue),
                "host JSValue fields must be contiguous");
 
 static void host_free_values(qjsnapi_host *host) {
@@ -306,6 +306,7 @@ qjsnapi_host *qjsnapi_host_create_with_loop(JSContext *ctx,
   for (int i = 0; i < QN_ERROR_KIND_COUNT && r == 0; i++)
     r = capture_builtin(ctx, global, error_names[i], NULL,
                         &host->error_ctors[i]);
+  if (r == 0) r = capture_builtin(ctx, global, "Reflect", "set", &host->reflect_set);
   if (r == 0) r = capture_builtin(ctx, global, "Object", NULL, &host->object_ctor);
   if (r == 0)
     r = capture_builtin(ctx, global, "Object", "freeze", &host->object_freeze);

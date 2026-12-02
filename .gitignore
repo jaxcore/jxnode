@@ -74,3 +74,5 @@ AGENTS.md
 
 # Ignore cto toolkit files
 .cto-toolkit/
+# Python test tools
+__pycache__/

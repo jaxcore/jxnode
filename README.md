@@ -1,15 +1,20 @@
-# quickjs-napi
+# quickjs-napi for Jaxcore JS
 
-[![CI](https://github.com/napi-bindings/quickjs-napi/actions/workflows/ci.yml/badge.svg?branch=napi)](https://github.com/napi-bindings/quickjs-napi/actions/workflows/ci.yml)
+This local fork builds the quickjs-napi desktop host and embedding libraries against the sibling Jaxcore JS source tree. Native addons use the Node-API ABI. The host provides its own CommonJS loader and a subset of Node builtins.
 
-Node-API implementation for [QuickJS](https://bellard.org/quickjs/)
-(2026-06-04, from `../quickjs-build`). Addons built for Node.js (node-gyp,
-node-addon-api, napi-rs) are loaded **unchanged**: they resolve `napi_*` from
-the `quickjs-napi` executable, exactly as they do from `node`.
+## Build and run on macOS
+
+From this checkout, with `../jaxcore-js` present:
 
 ```sh
-quickjs-napi -e "console.log(require('./build/Release/addon.node').hello())"
+cmake -S . -B build-command -DCMAKE_BUILD_TYPE=Release
+cmake --build build-command --parallel
+ctest --test-dir build-command --output-on-failure
+node -e "console.log(require('./build-command/addons/hello.node').hello())"
+./build-command/quickjs-napi -e "console.log(require('./build-command/addons/hello.node').hello())"
 ```
+
+Both commands print `world` using the same compiled addon. Set `QJSNAPI_QUICKJS_DIR` to use a different Jaxcore JS checkout. CMake downloads libuv v1.51.0 unless `FETCHCONTENT_SOURCE_DIR_LIBUV` points to a local copy. The reference tests target Node.js 22.23.4. If another Node version is on PATH, pass `-DQJSNAPI_NODE=/absolute/path/to/node` when configuring. The upstream documentation below describes the original QuickJS build and its test baseline.
 
 ## Status
 
@@ -31,24 +36,6 @@ the plan.
 - Behaviour follows **Node.js 22.23.4**; the few differences are listed in
   [compatibility.md](doc/compatibility.md). `NAPI_EXPERIMENTAL` APIs are not
   provided.
-
-## Quick start
-
-`quickjs-build` must be checked out next to this repository
-(`../quickjs-build`, branch `feat/quickjs-2026-06-04`).
-
-```sh
-cmake --preset unix-debug            # windows-zig-debug on Windows
-cmake --build --preset unix-debug
-ctest --preset unix-debug
-```
-
-```sh
-quickjs-napi [options] script.js [args...]
-quickjs-napi [options] -e <code> [args...]
-```
-
-Details: [building](doc/building.md), [the executable](doc/host.md).
 
 ## Documentation
 

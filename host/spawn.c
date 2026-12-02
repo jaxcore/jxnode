@@ -209,7 +209,7 @@ static int spec_init(JSContext *ctx, spawn_spec *s, JSValueConst file,
   }
   JSValue stdio = JS_GetPropertyStr(ctx, options, "stdio");
   if (JS_IsException(stdio)) return -1;
-  for (uint32_t i = 0; i < 3 && JS_IsArray(ctx, stdio) > 0; i++) {
+  for (uint32_t i = 0; i < 3 && JS_IsArray(stdio); i++) {
     JSValue m = JS_GetPropertyUint32(ctx, stdio, i);
     const char *ms = JS_IsString(m) ? JS_ToCString(ctx, m) : NULL;
     if (ms) {

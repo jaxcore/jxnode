@@ -70,8 +70,14 @@ static napi_status do_set(napi_env env, napi_value object, const key_ref *k,
   JSAtom atom = key_atom(env, k);
   if (atom != JS_ATOM_NULL) {
     /* flags = 0: sloppy-mode [[Set]], no TypeError on read-only targets. */
-    r = JS_SetPropertyInternal(ctx, obj, atom,
-                               JS_DupValue(ctx, qn_value(value)), obj, 0);
+    JSValue key = JS_AtomToValue(ctx, atom);
+    if (!JS_IsException(key)) {
+      JSValue args[] = {obj, key, qn_value(value)};
+      JSValue ok = JS_Call(ctx, env->host->reflect_set, JS_UNDEFINED, 3, args);
+      r = JS_IsException(ok) ? -1 : 0;
+      JS_FreeValue(ctx, ok);
+      JS_FreeValue(ctx, key);
+    }
     JS_FreeAtom(ctx, atom);
   }
   JS_FreeValue(ctx, obj);

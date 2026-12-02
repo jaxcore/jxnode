@@ -46,10 +46,6 @@
 
 #include "qjsnapi_internal.h"
 
-/* Class IDs are process-wide in QuickJS; registration is per runtime. */
-static JSClassID qn_holder_class_id;
-static JSClassID qn_external_class_id;
-
 /* Opaque of an external value (v8impl::ExternalWrapper). */
 typedef struct qn_external {
   void *data;
@@ -67,7 +63,7 @@ static void ref_target_collected(napi_ref ref);
  * when the WeakMap itself is freed at host destruction (no reference is
  * registered any more by then). Only C bookkeeping happens here. */
 static void holder_finalizer(JSRuntime *rt, JSValue val) {
-  qn_holder *h = (qn_holder *)JS_GetOpaque(val, qn_holder_class_id);
+  qn_holder *h = (qn_holder *)JS_GetOpaque(val, JS_GetClassID(val));
   if (!h) return;
   h->wrap = NULL;
   while (!qn_list_empty(&h->refs)) {
@@ -80,7 +76,7 @@ static void holder_finalizer(JSRuntime *rt, JSValue val) {
 }
 
 static void external_finalizer(JSRuntime *rt, JSValue val) {
-  qn_external *e = (qn_external *)JS_GetOpaque(val, qn_external_class_id);
+  qn_external *e = (qn_external *)JS_GetOpaque(val, JS_GetClassID(val));
   if (e) js_free_rt(rt, e);
 }
 
@@ -97,7 +93,7 @@ static const JSClassDef external_class_def = {
 };
 
 static int register_class(JSRuntime *rt, JSClassID *id, const JSClassDef *def) {
-  JS_NewClassID(id);
+  JS_NewClassID(rt, id);
   if (JS_IsRegisteredClass(rt, *id)) return 0;
   return JS_NewClass(rt, *id, def);
 }
@@ -125,8 +121,8 @@ static int capture(JSContext *ctx, JSValueConst global, const char *ctor,
 
 int qn_lifetime_init(qjsnapi_host *host) {
   JSContext *ctx = host->ctx;
-  if (register_class(host->rt, &qn_holder_class_id, &holder_class_def) < 0 ||
-      register_class(host->rt, &qn_external_class_id, &external_class_def) <
+  if (register_class(host->rt, &host->holder_class_id, &holder_class_def) < 0 ||
+      register_class(host->rt, &host->external_class_id, &external_class_def) <
           0) {
     JS_ThrowInternalError(ctx, "quickjs-napi: cannot register the classes");
     return -1;
@@ -149,8 +145,8 @@ int qn_lifetime_init(qjsnapi_host *host) {
   return 0;
 }
 
-bool qn_is_external(JSValueConst v) {
-  return JS_GetOpaque(v, qn_external_class_id) != NULL;
+bool qn_is_external(napi_env env, JSValueConst v) {
+  return JS_GetOpaque(v, env->host->external_class_id) != NULL;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -168,7 +164,7 @@ static int holder_get(napi_env env, JSValueConst target, bool create,
   JSValue found = JS_Call(ctx, host->weakmap_get, host->holders, 1, &target);
   if (JS_IsException(found)) return -1;
   if (!JS_IsUndefined(found)) {
-    *out = (qn_holder *)JS_GetOpaque(found, qn_holder_class_id);
+    *out = (qn_holder *)JS_GetOpaque(found, host->holder_class_id);
     JS_FreeValue(ctx, found);
     return 0;
   }
@@ -177,7 +173,7 @@ static int holder_get(napi_env env, JSValueConst target, bool create,
   qn_holder *h = (qn_holder *)js_mallocz(ctx, sizeof(qn_holder));
   if (!h) return -1;
   qn_list_init(&h->refs);
-  JSValue obj = JS_NewObjectProtoClass(ctx, JS_NULL, qn_holder_class_id);
+  JSValue obj = JS_NewObjectProtoClass(ctx, JS_NULL, host->holder_class_id);
   if (JS_IsException(obj)) {
     js_free(ctx, h);
     return -1;
@@ -743,7 +739,7 @@ napi_create_external(napi_env env, void *data,
   qn_external *e = (qn_external *)js_mallocz(ctx, sizeof(qn_external));
   CHECK_JS(env, e != NULL);
   e->data = data;
-  JSValue obj = JS_NewObjectProtoClass(ctx, JS_NULL, qn_external_class_id);
+  JSValue obj = JS_NewObjectProtoClass(ctx, JS_NULL, env->host->external_class_id);
   if (JS_IsException(obj)) {
     js_free(ctx, e);
     CHECK_JS(env, false);
@@ -776,7 +772,7 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_get_value_external(napi_env env,
   CHECK_ARG(env, value);
   CHECK_ARG(env, result);
   qn_external *e =
-      (qn_external *)JS_GetOpaque(qn_value(value), qn_external_class_id);
+      (qn_external *)JS_GetOpaque(qn_value(value), env->host->external_class_id);
   RETURN_STATUS_IF_FALSE(env, e != NULL, napi_invalid_arg);
   *result = e->data;
   return qn_clear_last_error(env);
@@ -796,7 +792,7 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_type_tag_object(
   CHECK_ARG(env, value);
   JSContext *ctx = env->ctx;
   JSValue v = qn_value(value);
-  qn_external *e = (qn_external *)JS_GetOpaque(v, qn_external_class_id);
+  qn_external *e = (qn_external *)JS_GetOpaque(v, env->host->external_class_id);
   if (e) {
     CHECK_ARG(env, type_tag);
     RETURN_STATUS_IF_FALSE(env, !e->has_tag, napi_invalid_arg);
@@ -828,7 +824,7 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_check_object_type_tag(
   CHECK_ARG(env, value);
   JSContext *ctx = env->ctx;
   JSValue v = qn_value(value);
-  qn_external *e = (qn_external *)JS_GetOpaque(v, qn_external_class_id);
+  qn_external *e = (qn_external *)JS_GetOpaque(v, env->host->external_class_id);
   if (e) {
     CHECK_ARG(env, type_tag);
     CHECK_ARG(env, result);

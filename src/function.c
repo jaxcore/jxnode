@@ -17,18 +17,15 @@
 
 #include "qjsnapi_internal.h"
 
-/* Class IDs are process-wide in QuickJS; registration is per runtime. */
-static JSClassID qn_function_class_id;
-
 static void qn_function_finalizer(JSRuntime *rt, JSValue val) {
-  qn_function *f = (qn_function *)JS_GetOpaque(val, qn_function_class_id);
+  qn_function *f = (qn_function *)JS_GetOpaque(val, JS_GetClassID(val));
   if (f) js_free_rt(rt, f);
 }
 
 static JSValue qn_function_call(JSContext *ctx, JSValueConst func_obj,
                                 JSValueConst this_val, int argc,
                                 JSValueConst *argv, int flags) {
-  qn_function *f = (qn_function *)JS_GetOpaque(func_obj, qn_function_class_id);
+  qn_function *f = (qn_function *)JS_GetOpaque(func_obj, JS_GetClassID(func_obj));
   if (!f) return JS_ThrowTypeError(ctx, "not a Node-API function");
   napi_env env = f->env;
   if (!env->can_call_into_js) {
@@ -100,9 +97,9 @@ static const JSClassDef qn_function_class_def = {
 };
 
 int qn_function_class_init(qjsnapi_host *host) {
-  JS_NewClassID(&qn_function_class_id);
-  if (!JS_IsRegisteredClass(host->rt, qn_function_class_id)) {
-    if (JS_NewClass(host->rt, qn_function_class_id, &qn_function_class_def) <
+  JS_NewClassID(host->rt, &host->function_class_id);
+  if (!JS_IsRegisteredClass(host->rt, host->function_class_id)) {
+    if (JS_NewClass(host->rt, host->function_class_id, &qn_function_class_def) <
         0) {
       JS_ThrowInternalError(host->ctx,
                             "quickjs-napi: cannot register the function class");
@@ -116,7 +113,7 @@ JSValue qn_function_new(napi_env env, const char *name, size_t name_len,
                         napi_callback cb, void *data) {
   JSContext *ctx = env->ctx;
   JSValue fn = JS_NewObjectProtoClass(ctx, env->host->function_proto,
-                                      qn_function_class_id);
+                                      env->host->function_class_id);
   if (JS_IsException(fn)) return fn;
 
   qn_function *f = (qn_function *)js_malloc(ctx, sizeof(qn_function));

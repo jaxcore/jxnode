@@ -196,14 +196,14 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_typeof(napi_env env, napi_value value,
   JSValue v = qn_value(value);
   if (JS_IsNumber(v)) {
     *result = napi_number;
-  } else if (JS_IsBigInt(ctx, v)) {
+  } else if (JS_IsBigInt(v)) {
     *result = napi_bigint;
   } else if (JS_IsString(v)) {
     *result = napi_string;
   } else if (JS_IsFunction(ctx, v)) {
     *result = napi_function;
   } else if (JS_IsObject(v)) {
-    *result = qn_is_external(v) ? napi_external : napi_object;
+    *result = qn_is_external(env, v) ? napi_external : napi_object;
   } else if (JS_IsBool(v)) {
     *result = napi_boolean;
   } else if (JS_IsUndefined(v)) {
@@ -306,14 +306,7 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_is_array(napi_env env,
   CHECK_ENV_NOT_IN_GC(env);
   CHECK_ARG(env, value);
   CHECK_ARG(env, result);
-  int r = JS_IsArray(env->ctx, qn_value(value));
-  if (r < 0) {
-    /* Only a revoked Proxy can throw here; V8's IsArray never throws and
-     * reports false for any Proxy. */
-    JS_FreeValue(env->ctx, JS_GetException(env->ctx));
-    r = 0;
-  }
-  *result = r != 0;
+  *result = JS_IsArray(qn_value(value));
   return qn_clear_last_error(env);
 }
 
@@ -325,9 +318,7 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_get_array_length(napi_env env,
   CHECK_ARG(env, result);
   JSContext *ctx = env->ctx;
   JSValue v = qn_value(value);
-  int is_array = JS_IsArray(ctx, v);
-  CHECK_JS_STATUS(env, is_array >= 0, napi_array_expected);
-  RETURN_STATUS_IF_FALSE(env, is_array, napi_array_expected);
+  RETURN_STATUS_IF_FALSE(env, JS_IsArray(v), napi_array_expected);
   JSValue len = JS_GetPropertyStr(ctx, v, "length");
   CHECK_JS(env, !JS_IsException(len));
   uint32_t n = 0;
@@ -346,6 +337,6 @@ NAPI_EXTERN napi_status NAPI_CDECL napi_strict_equals(napi_env env,
   CHECK_ARG(env, lhs);
   CHECK_ARG(env, rhs);
   CHECK_ARG(env, result);
-  *result = JS_StrictEq(env->ctx, qn_value(lhs), qn_value(rhs)) != 0;
+  *result = JS_IsStrictEqual(env->ctx, qn_value(lhs), qn_value(rhs)) != 0;
   return GET_RETURN_STATUS(env);
 }

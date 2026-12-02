@@ -143,11 +143,15 @@ enum qn_error_kind {
 struct qjsnapi_host {
   JSRuntime *rt;
   JSContext *ctx;
+  JSClassID function_class_id;
+  JSClassID holder_class_id;
+  JSClassID external_class_id;
   JSValue function_proto; /* %Function.prototype%, captured at init */
   JSValue error_ctors[QN_ERROR_KIND_COUNT]; /* captured at init */
   /* Builtins used by APIs without a QuickJS C equivalent, captured before
    * any user script runs (immune to later monkey-patching). */
   JSValue object_ctor;   /* Object: ToObject for primitives */
+  JSValue reflect_set;
   JSValue object_freeze; /* Object.freeze */
   JSValue object_seal;   /* Object.seal */
   JSValue symbol_ctor;   /* Symbol */
@@ -517,7 +521,7 @@ QN_INTERNAL void qn_call_finalizer_policy(napi_env env, napi_finalize cb,
 QN_INTERNAL int qn_attach_finalizer(napi_env env, JSValueConst obj,
                                     napi_finalize finalize_cb, void *data,
                                     void *hint);
-QN_INTERNAL bool qn_is_external(JSValueConst v);
+QN_INTERNAL bool qn_is_external(napi_env env, JSValueConst v);
 /* Teardown of the references of an env (Node: DrainFinalizerQueue, then
  * FinalizeAll(finalizing_reflist), then FinalizeAll(reflist)). */
 QN_INTERNAL void qn_env_finalize_refs(napi_env env);
