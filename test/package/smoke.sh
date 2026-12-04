@@ -56,7 +56,7 @@ if [ -f "$build/embed_shared" ] || [ -f "$build/embed_shared.exe" ]; then
   run "$build/embed_shared"
 fi
 
-host="$pkg/bin/quickjs-napi"
+host="$pkg/bin/jxnode"
 if [ -f "$host" ] || [ -f "$host.exe" ]; then
   run "$host" -e "
     const b = require('buffer').Buffer.from('aGk=', 'base64');

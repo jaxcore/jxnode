@@ -4,14 +4,14 @@
 # Layout in the build tree, as in a node-addon-api checkout:
 #   node-addon-api-tests/index.js           harness/index.js (package stub)
 #   node-addon-api-tests/test/...           the vendored test/ directory
-#   node-addon-api-tests/test/common/       harness/common (quickjs-napi)
+#   node-addon-api-tests/test/common/       harness/common (jxnode)
 #   node-addon-api-tests/test/run.js        harness/run.js (one module)
 #   node-addon-api-tests/test/preload.js    harness/preload.js (--require)
 #   node-addon-api-tests/test/qn_assert.js  test/node/common/assert.js
 #   node-addon-api-tests/test/build/Release/<binding>.node
 # Every module is a CTest named naa/<module>:
 #   NODE_OPTIONS=--require=test/preload.js \
-#     quickjs-napi --expose-gc test/run.js <module>
+#     jxnode --expose-gc test/run.js <module>
 # NODE_OPTIONS (not -r) so that the child processes the tests start load
 # the preload as well.
 
@@ -72,17 +72,17 @@ function(qjsnapi_naa_binding name exceptions)
   # UBSan (QJSNAPI_SANITIZE, zig's Debug default) would report.
   target_compile_options(naa_${name} PRIVATE -fno-sanitize=alignment)
   if(WIN32)
-    target_link_libraries(naa_${name} PRIVATE quickjs-napi)
+    target_link_libraries(naa_${name} PRIVATE jxnode)
   elseif(APPLE)
     target_link_options(naa_${name} PRIVATE -undefined dynamic_lookup)
   endif()
-  add_dependencies(quickjs-napi-tests naa_${name})
+  add_dependencies(jxnode-tests naa_${name})
 endfunction()
 
 # One test module (called by the generated tests.cmake).
 function(qjsnapi_naa_test module)
   add_test(NAME naa/${module}
-           COMMAND quickjs-napi --expose-gc "${QJSNAPI_NAA_BIN}/test/run.js"
+           COMMAND jxnode --expose-gc "${QJSNAPI_NAA_BIN}/test/run.js"
                    "${module}"
            WORKING_DIRECTORY "${QJSNAPI_NAA_BIN}/test")
   set_tests_properties(

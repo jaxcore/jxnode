@@ -1,8 +1,8 @@
 /*
- * quickjs-napi host executable.
+ * jxnode host executable.
  *
- *   quickjs-napi [options] <script.js> [args...]
- *   quickjs-napi [options] -e <code> [args...]
+ *   jxnode [options] <script.js> [args...]
+ *   jxnode [options] -e <code> [args...]
  *
  * Options (Node.js names), also read from NODE_OPTIONS (where the options
  * only Node.js knows are ignored):
@@ -70,6 +70,13 @@
 #endif
 
 #include <uv.h>
+#ifdef JXNODE_CURL
+#include <curl/curl.h>
+#endif
+#ifdef JXNODE_ZLIB
+#include <limits.h>
+#include <zlib.h>
+#endif
 
 #if defined(__SANITIZE_ADDRESS__)
 #define QN_LEAK_SANITIZER 1
@@ -82,14 +89,28 @@
 #define QN_LEAK_SANITIZER 0
 #endif
 
+#ifdef JXNODE_JAXCORE_FILE
+#include "jxnode-file.h"
+static const char *file_root;
+#endif
+
 #include "assert_js.h"
+#include "format_js.h"
+#include "hash_js.h"
+#include "stream_js.h"
 #include "platform_js.h"
 #include "path_js.h"
 #include "bootstrap_js.h" /* generated: qn_bootstrap_js, qn_bootstrap_js_len */
 #include "qjsnapi.h"
 #include "spawn.h"
+#include "worker-experiment.h"
+#include "http-server.h"
 #include "quickjs-libc.h"
 #include "quickjs.h"
+
+#ifdef JXNODE_WASM
+int jxnode_install_wasm(JSContext *ctx);
+#endif
 
 #ifndef QJS_VERSION_STR
 #define QJS_VERSION_STR "unknown"
@@ -240,6 +261,301 @@ static JSValue native_error_name(JSContext *ctx, JSValueConst this_val, int argc
   return JS_NewString(ctx, uv_err_name(code));
 }
 
+typedef struct {
+  uv_fs_t request;
+  JSContext *ctx;
+  JSValue callback;
+} fs_callback_work;
+
+static void dispatch_callback(JSContext *ctx, JSValueConst fn, int argc,
+                              JSValueConst *argv);
+static void handle_uncaught(JSContext *ctx, JSValue exc);
+
+static fs_callback_work *new_fs_callback_work(JSContext *ctx, JSValueConst callback) {
+  fs_callback_work *work = calloc(1, sizeof(*work));
+  if (work) {
+    work->ctx = JS_DupContext(ctx);
+    work->callback = JS_DupValue(ctx, callback);
+    work->request.data = work;
+  }
+  return work;
+}
+
+static void free_fs_callback_work(fs_callback_work *work) {
+  uv_fs_req_cleanup(&work->request);
+  JS_FreeValue(work->ctx, work->callback);
+  JS_FreeContext(work->ctx);
+  free(work);
+}
+
+static void after_fs_callback(uv_fs_t *request) {
+  fs_callback_work *work = request->data;
+  JSValueConst status = JS_NewInt32(work->ctx, (int32_t)request->result);
+  dispatch_callback(work->ctx, work->callback, 1, &status);
+  free_fs_callback_work(work);
+}
+
+static const char *get_fs_path(JSContext *ctx, JSValueConst value, char **copy) {
+  *copy = NULL;
+  if (JS_IsString(value)) return JS_ToCString(ctx, value);
+  size_t size;
+  const uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, value);
+  if (!bytes) return NULL;
+  *copy = malloc(size + 1);
+  if (!*copy) {
+    JS_ThrowOutOfMemory(ctx);
+    return NULL;
+  }
+  memcpy(*copy, bytes, size);
+  (*copy)[size] = '\0';
+  return *copy;
+}
+
+static void free_fs_path(JSContext *ctx, const char *path, char *copy) {
+  if (copy) free(copy);
+  else JS_FreeCString(ctx, path);
+}
+
+static JSValue native_rename(JSContext *ctx, JSValueConst self, int argc,
+                             JSValueConst *argv) {
+  (void)self;
+  (void)argc;
+  char *source_copy, *destination_copy;
+  const char *source = get_fs_path(ctx, argv[0], &source_copy);
+  if (!source) return JS_EXCEPTION;
+  const char *destination = get_fs_path(ctx, argv[1], &destination_copy);
+  if (!destination) {
+    free_fs_path(ctx, source, source_copy);
+    return JS_EXCEPTION;
+  }
+  fs_callback_work *work = new_fs_callback_work(ctx, argv[2]);
+  int status = UV_ENOMEM;
+  if (work) {
+    status = uv_fs_rename(g_loop, &work->request, source, destination, after_fs_callback);
+    if (status < 0) free_fs_callback_work(work);
+  }
+  free_fs_path(ctx, source, source_copy);
+  free_fs_path(ctx, destination, destination_copy);
+  return JS_NewInt32(ctx, status);
+}
+
+enum path_operation { PATH_LSTAT, PATH_SCANDIR, PATH_UNLINK, PATH_RMDIR };
+
+static JSValue scandir_names(JSContext *ctx, uv_fs_t *request, int *status) {
+  JSValue names = JS_NewArray(ctx);
+  if (JS_IsException(names)) return names;
+  uv_dirent_t entry;
+  uint32_t index = 0;
+  int next;
+  while ((next = uv_fs_scandir_next(request, &entry)) == 0) {
+    JSValue name = JS_NewArrayBufferCopy(ctx, (const uint8_t *)entry.name, strlen(entry.name));
+    if (JS_IsException(name) || JS_SetPropertyUint32(ctx, names, index++, name) < 0) {
+      JS_FreeValue(ctx, names);
+      return JS_EXCEPTION;
+    }
+  }
+  if (next != UV_EOF) *status = next;
+  return names;
+}
+
+static void after_path_operation(uv_fs_t *request) {
+  fs_callback_work *work = request->data;
+  JSContext *ctx = work->ctx;
+  if (!g_exit_requested) {
+    int status = (int)request->result;
+    JSValue data = JS_UNDEFINED;
+    if (status >= 0 && request->fs_type == UV_FS_LSTAT)
+      data = JS_NewBool(ctx, S_ISDIR(request->statbuf.st_mode));
+    else if (status >= 0 && request->fs_type == UV_FS_SCANDIR)
+      data = scandir_names(ctx, request, &status);
+    if (JS_IsException(data)) {
+      handle_uncaught(ctx, JS_GetException(ctx));
+    } else {
+      JSValueConst args[] = {JS_NewInt32(ctx, status), data};
+      dispatch_callback(ctx, work->callback, 2, args);
+      JS_FreeValue(ctx, data);
+    }
+  }
+  free_fs_callback_work(work);
+}
+
+static JSValue native_path_operation(JSContext *ctx, JSValueConst self, int argc,
+                                      JSValueConst *argv) {
+  (void)self;
+  (void)argc;
+  int32_t operation;
+  if (JS_ToInt32(ctx, &operation, argv[1]) < 0) return JS_EXCEPTION;
+  char *copy;
+  const char *path = get_fs_path(ctx, argv[0], &copy);
+  if (!path) return JS_EXCEPTION;
+  fs_callback_work *work = new_fs_callback_work(ctx, argv[2]);
+  if (!work) {
+    free_fs_path(ctx, path, copy);
+    return JS_ThrowOutOfMemory(ctx);
+  }
+  uv_fs_t *request = &work->request;
+  int status;
+  switch (operation) {
+    case PATH_LSTAT: status = uv_fs_lstat(g_loop, request, path, after_path_operation); break;
+    case PATH_SCANDIR: status = uv_fs_scandir(g_loop, request, path, 0, after_path_operation); break;
+    case PATH_UNLINK: status = uv_fs_unlink(g_loop, request, path, after_path_operation); break;
+    case PATH_RMDIR: status = uv_fs_rmdir(g_loop, request, path, after_path_operation); break;
+    default: status = UV_EINVAL; break;
+  }
+  free_fs_path(ctx, path, copy);
+  if (status < 0) free_fs_callback_work(work);
+  return JS_NewInt32(ctx, status);
+}
+
+static JSValue native_open_fd(JSContext *ctx, JSValueConst self, int argc,
+                               JSValueConst *argv) {
+  (void)self;
+  int32_t flags, mode;
+  if (JS_ToInt32(ctx, &flags, argv[1]) || JS_ToInt32(ctx, &mode, argv[2]))
+    return JS_EXCEPTION;
+  char *copy;
+  const char *path = get_fs_path(ctx, argv[0], &copy);
+  if (!path) return JS_EXCEPTION;
+  int status;
+  if (argc >= 4) {
+    fs_callback_work *work = new_fs_callback_work(ctx, argv[3]);
+    if (!work) {
+      status = UV_ENOMEM;
+    } else {
+      status = uv_fs_open(g_loop, &work->request, path, flags, mode, after_fs_callback);
+      if (status < 0) free_fs_callback_work(work);
+    }
+  } else {
+    uv_fs_t request;
+    status = uv_fs_open(NULL, &request, path, flags, mode, NULL);
+    uv_fs_req_cleanup(&request);
+  }
+  free_fs_path(ctx, path, copy);
+  return JS_NewInt32(ctx, status);
+}
+
+static JSValue native_close_fd(JSContext *ctx, JSValueConst self, int argc,
+                                JSValueConst *argv) {
+  (void)self;
+  int32_t fd;
+  if (JS_ToInt32(ctx, &fd, argv[0])) return JS_EXCEPTION;
+  if (argc >= 2) {
+    fs_callback_work *work = new_fs_callback_work(ctx, argv[1]);
+    if (!work) return JS_NewInt32(ctx, UV_ENOMEM);
+    int status = uv_fs_close(g_loop, &work->request, fd, after_fs_callback);
+    if (status < 0) free_fs_callback_work(work);
+    return JS_NewInt32(ctx, status);
+  }
+  uv_fs_t request;
+  int status = uv_fs_close(NULL, &request, fd, NULL);
+  uv_fs_req_cleanup(&request);
+  return JS_NewInt32(ctx, status);
+}
+
+static JSValue native_read_fd(JSContext *ctx, JSValueConst self, int argc,
+                               JSValueConst *argv) {
+  (void)self;
+  (void)argc;
+  int32_t fd;
+  int64_t position;
+  uint64_t offset, length;
+  if (JS_ToInt32(ctx, &fd, argv[0]) < 0 ||
+      JS_ToIndex(ctx, &offset, argv[2]) < 0 ||
+      JS_ToIndex(ctx, &length, argv[3]) < 0 ||
+      JS_ToInt64Ext(ctx, &position, argv[4]) < 0)
+    return JS_EXCEPTION;
+  size_t capacity;
+  uint8_t *data = JS_GetArrayBuffer(ctx, &capacity, argv[1]);
+  if (!data) return JS_EXCEPTION;
+  if (offset > capacity || length > capacity - offset || length > INT_MAX)
+    return JS_ThrowRangeError(ctx, "Invalid read buffer range");
+
+  uv_buf_t buffer = uv_buf_init((char *)data + offset, (unsigned int)length);
+  uv_fs_t request;
+  int status = uv_fs_read(NULL, &request, fd, &buffer, 1, position, NULL);
+  uv_fs_req_cleanup(&request);
+  return JS_NewInt32(ctx, status);
+}
+
+/* The libuv operation owns its buffer until the callback, independent of GC. */
+typedef struct {
+  fs_callback_work work;
+  char bytes[];
+} read_chunk_work;
+
+static void after_read_chunk(uv_fs_t *req) {
+  read_chunk_work *chunk = req->data;
+  JSContext *ctx = chunk->work.ctx;
+  JSValue bytes = JS_UNDEFINED;
+  int result = (int)req->result;
+  if (result > 0) {
+    bytes = JS_NewArrayBufferCopy(ctx, (const uint8_t *)chunk->bytes, result);
+    if (JS_IsException(bytes)) {
+      JS_FreeValue(ctx, JS_GetException(ctx));
+      result = UV_ENOMEM;
+      bytes = JS_UNDEFINED;
+    }
+  }
+  JSValue args[] = { JS_NewInt32(ctx, result), bytes };
+  dispatch_callback(ctx, chunk->work.callback, 2, args);
+  JS_FreeValue(ctx, bytes);
+  free_fs_callback_work(&chunk->work);
+}
+
+static JSValue native_read_chunk(JSContext *ctx, JSValueConst self, int argc,
+                                 JSValueConst *argv) {
+  int32_t fd;
+  if (JS_ToInt32(ctx, &fd, argv[0])) return JS_EXCEPTION;
+  uint32_t length = 65536;
+  if (argc > 2 && JS_ToUint32(ctx, &length, argv[2])) return JS_EXCEPTION;
+  if (!length || length > 65536) return JS_ThrowRangeError(ctx, "Invalid read chunk size");
+  read_chunk_work *chunk = calloc(1, sizeof(*chunk) + length);
+  if (!chunk) return JS_NewInt32(ctx, UV_ENOMEM);
+  chunk->work.ctx = JS_DupContext(ctx);
+  chunk->work.callback = JS_DupValue(ctx, argv[1]);
+  chunk->work.request.data = chunk;
+  uv_buf_t buf = uv_buf_init(chunk->bytes, length);
+  int status = uv_fs_read(g_loop, &chunk->work.request, fd, &buf, 1, -1, after_read_chunk);
+  if (status < 0) free_fs_callback_work(&chunk->work);
+  return JS_NewInt32(ctx, status);
+}
+
+/* Copy each bounded write so user mutation or buffer detachment cannot race libuv. */
+static JSValue native_write_chunk(JSContext *ctx, JSValueConst self, int argc,
+                                  JSValueConst *argv) {
+  int32_t fd;
+  uint64_t offset, length;
+  if (JS_ToInt32(ctx, &fd, argv[0]) || JS_ToIndex(ctx, &offset, argv[2]) ||
+      JS_ToIndex(ctx, &length, argv[3])) return JS_EXCEPTION;
+  size_t size;
+  const uint8_t *data = JS_GetArrayBuffer(ctx, &size, argv[1]);
+  if (!data && JS_HasException(ctx)) return JS_EXCEPTION;
+  if (offset > size || length > size - offset || length > 65536)
+    return JS_ThrowRangeError(ctx, "Invalid write chunk range");
+  fs_callback_work *work = calloc(1, sizeof(*work) + (size_t)length);
+  if (!work) return JS_NewInt32(ctx, UV_ENOMEM);
+  work->ctx = JS_DupContext(ctx);
+  work->callback = JS_DupValue(ctx, argv[4]);
+  work->request.data = work;
+  char *bytes = (char *)(work + 1);
+  if (length) memcpy(bytes, data + offset, length);
+  uv_buf_t buf = uv_buf_init(bytes, (unsigned)length);
+  int status = uv_fs_write(g_loop, &work->request, fd, &buf, 1, -1, after_fs_callback);
+  if (status < 0) free_fs_callback_work(work);
+  return JS_NewInt32(ctx, status);
+}
+
+static JSValue native_hostname(JSContext *ctx, JSValueConst self, int argc,
+                                 JSValueConst *argv) {
+  (void)self;
+  (void)argc;
+  (void)argv;
+  char hostname[UV_MAXHOSTNAMESIZE];
+  size_t length = sizeof(hostname);
+  int status = uv_os_gethostname(hostname, &length);
+  return status < 0 ? JS_NewInt32(ctx, status) : JS_NewStringLen(ctx, hostname, length);
+}
+
 static JSValue native_stat(JSContext *ctx, JSValueConst this_val, int argc,
                            JSValueConst *argv) {
   (void)this_val;
@@ -248,6 +564,41 @@ static JSValue native_stat(JSContext *ctx, JSValueConst this_val, int argc,
   int kind = path_kind(path);
   JS_FreeCString(ctx, path);
   return JS_NewInt32(ctx, kind);
+}
+
+static JSValue native_statfs(JSContext *ctx, JSValueConst self, int argc,
+                             JSValueConst *argv) {
+  (void)self;
+  (void)argc;
+  char *copy;
+  const char *path = get_fs_path(ctx, argv[0], &copy);
+  if (!path) return JS_EXCEPTION;
+  uv_fs_t request;
+  int status = uv_fs_statfs(NULL, &request, path, NULL);
+  free_fs_path(ctx, path, copy);
+  JSValue result;
+  if (status < 0) {
+    result = JS_NewInt32(ctx, status);
+  } else {
+    const uv_statfs_t *stats = request.ptr;
+    const char *fields[] = {"type", "bsize", "blocks", "bfree", "bavail", "files", "ffree"};
+    const uint64_t values[] = {stats->f_type, stats->f_bsize, stats->f_blocks,
+      stats->f_bfree, stats->f_bavail, stats->f_files, stats->f_ffree};
+    bool bigint = JS_ToBool(ctx, argv[1]);
+    result = JS_NewObject(ctx);
+    if (!JS_IsException(result)) {
+      for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        JSValue value = bigint ? JS_NewBigUint64(ctx, values[i]) : JS_NewFloat64(ctx, (double)values[i]);
+        if (JS_SetPropertyStr(ctx, result, fields[i], value) < 0) {
+          JS_FreeValue(ctx, result);
+          result = JS_EXCEPTION;
+          break;
+        }
+      }
+    }
+  }
+  uv_fs_req_cleanup(&request);
+  return result;
 }
 
 static JSValue native_realpath(JSContext *ctx, JSValueConst this_val, int argc,
@@ -485,9 +836,8 @@ static int set_fn(JSContext *ctx, JSValueConst obj, const char *name,
 }
 
 static void host_checkpoint(qjsnapi_host *host, JSContext *ctx, void *opaque);
-static void handle_uncaught(JSContext *ctx, JSValue exc);
 
-/* An event of a child process (spawn.c): a macrotask of its own. */
+/* An I/O completion is a macrotask of its own. */
 static void dispatch_callback(JSContext *ctx, JSValueConst fn, int argc,
                               JSValueConst *argv) {
   if (g_exit_requested) return;
@@ -497,6 +847,522 @@ static void dispatch_callback(JSContext *ctx, JSValueConst fn, int argc,
   else
     JS_FreeValue(ctx, r);
   host_checkpoint(NULL, ctx, NULL);
+}
+
+#ifdef JXNODE_CURL
+typedef struct {
+  unsigned char *data;
+  size_t len, capacity;
+} http_bytes;
+
+typedef struct {
+  uv_work_t request;
+  JSContext *ctx;
+  JSValue callback;
+  char *url;
+  struct curl_slist *headers;
+  http_bytes response_headers, response_body;
+  CURLcode error;
+  long status;
+  bool secure;
+} http_get;
+
+static size_t receive_http_bytes(char *data, size_t size, size_t count, void *opaque) {
+  http_bytes *bytes = opaque;
+  if (size && count > SIZE_MAX / size) return 0;
+  size_t len = size * count;
+  if (!len || len > SIZE_MAX - bytes->len) return 0;
+  size_t needed = bytes->len + len;
+  if (needed > bytes->capacity) {
+    size_t capacity = bytes->capacity > SIZE_MAX / 2 ? needed : 2 * bytes->capacity;
+    if (capacity < needed) capacity = needed;
+    unsigned char *next = realloc(bytes->data, capacity);
+    if (!next) return 0;
+    bytes->data = next;
+    bytes->capacity = capacity;
+  }
+  memcpy(bytes->data + bytes->len, data, len);
+  bytes->len = needed;
+  return len;
+}
+
+static void perform_http_get(uv_work_t *request) {
+  http_get *work = request->data;
+  CURL *curl = curl_easy_init();
+  if (!curl) {
+    work->error = CURLE_FAILED_INIT;
+    return;
+  }
+#if LIBCURL_VERSION_NUM >= 0x075500
+  work->error = curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR,
+                                work->secure ? "https" : "http");
+#else
+  work->error = curl_easy_setopt(curl, CURLOPT_PROTOCOLS,
+                                work->secure ? CURLPROTO_HTTPS : CURLPROTO_HTTP);
+#endif
+  if (!work->error) {
+    curl_easy_setopt(curl, CURLOPT_URL, work->url);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+    curl_easy_setopt(curl, CURLOPT_PROXY, "");
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, work->headers);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, receive_http_bytes);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &work->response_headers);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_http_bytes);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &work->response_body);
+    work->error = curl_easy_perform(curl);
+    if (!work->error)
+      work->error = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &work->status);
+  }
+  curl_easy_cleanup(curl);
+}
+
+static void free_http_get(http_get *work) {
+  JS_FreeValue(work->ctx, work->callback);
+  JS_FreeContext(work->ctx);
+  curl_slist_free_all(work->headers);
+  free(work->response_headers.data);
+  free(work->response_body.data);
+  free(work->url);
+  free(work);
+}
+
+static void after_http_get(uv_work_t *request, int status) {
+  http_get *work = request->data;
+  JSContext *ctx = work->ctx;
+  if (!g_exit_requested) {
+    const char *message = status < 0 ? uv_strerror(status) :
+                          work->error ? curl_easy_strerror(work->error) : NULL;
+    const char *code = status < 0 ? uv_err_name(status) :
+                       work->error == CURLE_COULDNT_RESOLVE_HOST ? "ENOTFOUND" :
+                       work->error == CURLE_COULDNT_CONNECT ? "ECONNREFUSED" :
+                       work->error == CURLE_PEER_FAILED_VERIFICATION ?
+                         "ERR_TLS_CERTIFICATE_VERIFICATION_FAILED" :
+                       work->error == CURLE_OPERATION_TIMEDOUT ? "ETIMEDOUT" : "EIO";
+    uint8_t empty = 0;
+    JSValue args[] = {
+      message ? JS_NewString(ctx, message) : JS_NULL,
+      message ? JS_NewString(ctx, code) : JS_NewInt32(ctx, (int)work->status),
+      message ? JS_UNDEFINED : JS_NewArrayBufferCopy(ctx,
+        work->response_headers.data ? work->response_headers.data : &empty, work->response_headers.len),
+      message ? JS_UNDEFINED : JS_NewArrayBufferCopy(ctx,
+        work->response_body.data ? work->response_body.data : &empty, work->response_body.len)
+    };
+    if (JS_HasException(ctx))
+      handle_uncaught(ctx, JS_GetException(ctx));
+    else
+      dispatch_callback(ctx, work->callback, 4, args);
+    for (unsigned i = 0; i < 4; i++) JS_FreeValue(ctx, args[i]);
+  }
+  free_http_get(work);
+}
+
+static JSValue native_http_get(JSContext *ctx, JSValueConst self, int argc,
+                               JSValueConst *argv) {
+  (void)self;
+  if (argc < 4 || !JS_IsFunction(ctx, argv[3]))
+    return JS_ThrowTypeError(ctx, "Expected an HTTP response callback");
+  static bool initialized;
+  if (!initialized) {
+    if (curl_global_init(CURL_GLOBAL_DEFAULT))
+      return JS_ThrowInternalError(ctx, "Cannot initialize libcurl");
+    initialized = true;
+  }
+  const char *url = arg_string(ctx, argc, argv, 0, NULL);
+  if (!url) return JS_EXCEPTION;
+  http_get *work = calloc(1, sizeof(*work));
+  if (work) work->url = strdup(url);
+  JS_FreeCString(ctx, url);
+  if (!work || !work->url) {
+    free(work);
+    return JS_ThrowOutOfMemory(ctx);
+  }
+  work->ctx = JS_DupContext(ctx);
+  work->callback = JS_DupValue(ctx, argv[3]);
+  work->secure = JS_ToBool(ctx, argv[2]) > 0;
+  work->request.data = work;
+  uint32_t header_count;
+  JSValue length = JS_GetPropertyStr(ctx, argv[1], "length");
+  int rc = JS_IsException(length) ? -1 : JS_ToUint32(ctx, &header_count, length);
+  JS_FreeValue(ctx, length);
+  if (rc < 0) goto fail;
+  for (uint32_t i = 0; i < header_count; i++) {
+    JSValue header = JS_GetPropertyUint32(ctx, argv[1], i);
+    const char *line = JS_IsException(header) ? NULL : JS_ToCString(ctx, header);
+    JS_FreeValue(ctx, header);
+    if (!line) goto fail;
+    struct curl_slist *next = curl_slist_append(work->headers, line);
+    JS_FreeCString(ctx, line);
+    if (!next) {
+      JS_ThrowOutOfMemory(ctx);
+      goto fail;
+    }
+    work->headers = next;
+  }
+  rc = uv_queue_work(g_loop, &work->request, perform_http_get, after_http_get);
+  if (rc < 0) free_http_get(work);
+  return JS_NewInt32(ctx, rc);
+fail:
+  free_http_get(work);
+  return JS_EXCEPTION;
+}
+#endif
+
+typedef struct {
+  uv_getaddrinfo_t request;
+  JSContext *ctx;
+  JSValue callback;
+} dns_lookup;
+
+static JSValue lookup_addresses(JSContext *ctx, const struct addrinfo *results) {
+  JSValue addresses = JS_NewArray(ctx);
+  if (JS_IsException(addresses)) return addresses;
+  unsigned index = 0;
+  for (const struct addrinfo *entry = results; entry; entry = entry->ai_next) {
+    char address[64];
+    int family;
+    int rc;
+    if (entry->ai_family == AF_INET) {
+      family = 4;
+      rc = uv_ip4_name((const struct sockaddr_in *)entry->ai_addr, address,
+                       sizeof(address));
+    } else if (entry->ai_family == AF_INET6) {
+      family = 6;
+      rc = uv_ip6_name((const struct sockaddr_in6 *)entry->ai_addr, address,
+                       sizeof(address));
+    } else {
+      continue;
+    }
+    if (rc < 0) continue;
+    JSValue item = JS_NewObject(ctx);
+    if (JS_IsException(item)) goto fail;
+    if (JS_SetPropertyStr(ctx, item, "address", JS_NewString(ctx, address)) < 0 ||
+        JS_SetPropertyStr(ctx, item, "family", JS_NewInt32(ctx, family)) < 0) {
+      JS_FreeValue(ctx, item);
+      goto fail;
+    }
+    if (JS_SetPropertyUint32(ctx, addresses, index++, item) < 0) goto fail;
+  }
+  return addresses;
+fail:
+  JS_FreeValue(ctx, addresses);
+  return JS_EXCEPTION;
+}
+
+static void after_lookup(uv_getaddrinfo_t *request, int status,
+                         struct addrinfo *results) {
+  dns_lookup *lookup = request->data;
+  JSContext *ctx = lookup->ctx;
+  if (!g_exit_requested) {
+    JSValue addresses = status == 0 ? lookup_addresses(ctx, results) : JS_UNDEFINED;
+    if (JS_IsException(addresses)) {
+      handle_uncaught(ctx, JS_GetException(ctx));
+    } else {
+      JSValueConst args[] = {JS_NewInt32(ctx, status), addresses};
+      dispatch_callback(ctx, lookup->callback, 2, args);
+      JS_FreeValue(ctx, addresses);
+    }
+  }
+  if (results) uv_freeaddrinfo(results);
+  JS_FreeValue(ctx, lookup->callback);
+  JS_FreeContext(ctx);
+  free(lookup);
+}
+
+static JSValue native_lookup(JSContext *ctx, JSValueConst self, int argc,
+                             JSValueConst *argv) {
+  (void)self;
+  int32_t family, flags;
+  if (argc < 4 || !JS_IsFunction(ctx, argv[3]))
+    return JS_ThrowTypeError(ctx, "Expected a DNS lookup callback");
+  if (JS_ToInt32(ctx, &family, argv[1]) < 0 ||
+      JS_ToInt32(ctx, &flags, argv[2]) < 0)
+    return JS_EXCEPTION;
+  const char *name = arg_string(ctx, argc, argv, 0, NULL);
+  if (!name) return JS_EXCEPTION;
+  dns_lookup *lookup = calloc(1, sizeof(*lookup));
+  if (!lookup) {
+    JS_FreeCString(ctx, name);
+    return JS_ThrowOutOfMemory(ctx);
+  }
+  lookup->ctx = JS_DupContext(ctx);
+  lookup->callback = JS_DupValue(ctx, argv[3]);
+  lookup->request.data = lookup;
+  struct addrinfo hints = {0};
+  hints.ai_family = family == 4 ? AF_INET : family == 6 ? AF_INET6 : AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_flags = flags;
+  int rc = uv_getaddrinfo(g_loop, &lookup->request, after_lookup, name, NULL,
+                          &hints);
+  JS_FreeCString(ctx, name);
+  if (rc < 0) {
+    JS_FreeValue(ctx, lookup->callback);
+    JS_FreeContext(lookup->ctx);
+    free(lookup);
+  }
+  return JS_NewInt32(ctx, rc);
+}
+
+static JSValue native_ip_family(JSContext *ctx, JSValueConst self, int argc,
+                                JSValueConst *argv) {
+  (void)self;
+  const char *name = arg_string(ctx, argc, argv, 0, NULL);
+  if (!name) return JS_EXCEPTION;
+  struct in_addr ipv4;
+  struct in6_addr ipv6;
+  int family = uv_inet_pton(AF_INET, name, &ipv4) == 0 ? 4 :
+               uv_inet_pton(AF_INET6, name, &ipv6) == 0 ? 6 : 0;
+  JS_FreeCString(ctx, name);
+  return JS_NewInt32(ctx, family);
+}
+
+static JSValue native_canonical_ip(JSContext *ctx, JSValueConst self, int argc,
+                                   JSValueConst *argv) {
+  (void)self;
+  size_t length;
+  const char *name = arg_string(ctx, argc, argv, 0, &length);
+  if (!name) return JS_EXCEPTION;
+  if (memchr(name, '\0', length)) {
+    JS_FreeCString(ctx, name);
+    return JS_NULL;
+  }
+  struct in_addr ipv4;
+  struct in6_addr ipv6;
+  char address[64];
+  int rc = UV_EINVAL;
+  if (uv_inet_pton(AF_INET, name, &ipv4) == 0)
+    rc = uv_inet_ntop(AF_INET, &ipv4, address, sizeof(address));
+  else if (uv_inet_pton(AF_INET6, name, &ipv6) == 0)
+    rc = uv_inet_ntop(AF_INET6, &ipv6, address, sizeof(address));
+  JS_FreeCString(ctx, name);
+  return rc == 0 ? JS_NewString(ctx, address) : JS_NULL;
+}
+
+#ifdef JXNODE_ZLIB
+static JSClassID gzip_stream_id;
+
+static void release_gzip_stream(JSValueConst handle) {
+  z_stream *stream = JS_GetOpaque(handle, gzip_stream_id);
+  if (stream) {
+    deflateEnd(stream);
+    free(stream);
+    JS_SetOpaque(handle, NULL);
+  }
+}
+
+static void finalize_gzip_stream(JSRuntime *rt, JSValueConst handle) {
+  release_gzip_stream(handle);
+}
+
+static JSValue native_gzip_open(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  int32_t level;
+  if (JS_ToInt32(ctx, &level, argv[0])) return JS_EXCEPTION;
+  JSRuntime *rt = JS_GetRuntime(ctx);
+  if (!gzip_stream_id) JS_NewClassID(rt, &gzip_stream_id);
+  if (!JS_IsRegisteredClass(rt, gzip_stream_id)) {
+    const JSClassDef cls = { .class_name = "Gzip", .finalizer = finalize_gzip_stream };
+    if (JS_NewClass(rt, gzip_stream_id, &cls) < 0) return JS_ThrowOutOfMemory(ctx);
+  }
+  JSValue handle = JS_NewObjectClass(ctx, gzip_stream_id);
+  if (JS_IsException(handle)) return handle;
+  z_stream *stream = calloc(1, sizeof(*stream));
+  if (!stream || deflateInit2(stream, level, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+    free(stream);
+    JS_FreeValue(ctx, handle);
+    return JS_ThrowInternalError(ctx, "Could not initialize gzip stream");
+  }
+  JS_SetOpaque(handle, stream);
+  return handle;
+}
+
+static JSValue native_gzip_close(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  release_gzip_stream(argv[0]);
+  return JS_UNDEFINED;
+}
+
+static JSValue native_gzip_step(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  z_stream *stream = JS_GetOpaque2(ctx, argv[0], gzip_stream_id);
+  if (!stream) return JS_EXCEPTION;
+  size_t size;
+  uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, argv[1]);
+  if (!bytes && JS_HasException(ctx)) return JS_EXCEPTION;
+  uint64_t offset, length;
+  if (JS_ToIndex(ctx, &offset, argv[2]) || JS_ToIndex(ctx, &length, argv[3])) return JS_EXCEPTION;
+  if (offset > size || length > size - offset || length > UINT_MAX) return JS_ThrowRangeError(ctx, "Invalid gzip chunk");
+  const int flush = JS_ToBool(ctx, argv[4]) ? Z_FINISH : Z_NO_FLUSH;
+  JSValue chunks = JS_NewArray(ctx);
+  if (JS_IsException(chunks)) return chunks;
+  stream->next_in = length ? bytes + offset : Z_NULL;
+  stream->avail_in = (uInt)length;
+  uint32_t index = 0;
+  do {
+    uint8_t out[16384];
+    stream->next_out = out;
+    stream->avail_out = sizeof(out);
+    int status = deflate(stream, flush);
+    size_t n = sizeof(out) - stream->avail_out;
+    if (status == Z_BUF_ERROR && !stream->avail_in && flush == Z_NO_FLUSH) break;
+    if (status != Z_OK && status != Z_STREAM_END) {
+      JS_FreeValue(ctx, chunks);
+      return JS_ThrowInternalError(ctx, "gzip compression failed (%d)", status);
+    }
+    if (n) {
+      JSValue chunk = JS_NewArrayBufferCopy(ctx, out, n);
+      if (JS_IsException(chunk) || JS_DefinePropertyValueUint32(ctx, chunks, index++, chunk, JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, chunks);
+        return JS_EXCEPTION;
+      }
+    }
+    if (status == Z_STREAM_END) break;
+  } while (stream->avail_in || !stream->avail_out || flush == Z_FINISH);
+  return chunks;
+}
+
+typedef struct {
+  uv_work_t request;
+  JSContext *ctx;
+  JSValue callback;
+  unsigned char *input, *output;
+  unsigned int input_len, output_len;
+  int level, status;
+} gzip_work;
+
+static void compress_gzip(uv_work_t *request) {
+  gzip_work *work = request->data;
+  z_stream stream = {0};
+  int rc = deflateInit2(&stream, work->level, Z_DEFLATED, MAX_WBITS + 16, 8,
+                        Z_DEFAULT_STRATEGY);
+  if (rc != Z_OK) {
+    work->status = rc == Z_MEM_ERROR ? UV_ENOMEM : UV_EIO;
+    return;
+  }
+  uLong bound = deflateBound(&stream, work->input_len);
+  if (bound > UINT_MAX || bound < work->input_len) {
+    work->status = UV_E2BIG;
+  } else if (!(work->output = malloc((size_t)bound))) {
+    work->status = UV_ENOMEM;
+  } else {
+    stream.next_in = work->input;
+    stream.avail_in = work->input_len;
+    stream.next_out = work->output;
+    stream.avail_out = (unsigned int)bound;
+    rc = deflate(&stream, Z_FINISH);
+    if (rc == Z_STREAM_END)
+      work->output_len = (unsigned int)stream.total_out;
+    else
+      work->status = rc == Z_MEM_ERROR ? UV_ENOMEM : UV_EIO;
+  }
+  deflateEnd(&stream);
+}
+
+static void free_gzip(gzip_work *work) {
+  JS_FreeValue(work->ctx, work->callback);
+  JS_FreeContext(work->ctx);
+  free(work->input);
+  free(work->output);
+  free(work);
+}
+
+static void after_gzip(uv_work_t *request, int status) {
+  gzip_work *work = request->data;
+  JSContext *ctx = work->ctx;
+  if (!g_exit_requested) {
+    if (status == 0) status = work->status;
+    JSValue output = status < 0 ? JS_UNDEFINED :
+                     JS_NewArrayBufferCopy(ctx, work->output, work->output_len);
+    if (JS_IsException(output)) {
+      handle_uncaught(ctx, JS_GetException(ctx));
+    } else {
+      JSValueConst args[] = {JS_NewInt32(ctx, status), output};
+      dispatch_callback(ctx, work->callback, 2, args);
+      JS_FreeValue(ctx, output);
+    }
+  }
+  free_gzip(work);
+}
+
+static JSValue native_gzip(JSContext *ctx, JSValueConst self, int argc,
+                           JSValueConst *argv) {
+  (void)self;
+  if (argc < 5 || !JS_IsFunction(ctx, argv[4]))
+    return JS_ThrowTypeError(ctx, "Expected a gzip callback");
+  uint64_t offset, len;
+  int32_t level;
+  if (JS_ToIndex(ctx, &offset, argv[1]) < 0 ||
+      JS_ToIndex(ctx, &len, argv[2]) < 0 ||
+      JS_ToInt32(ctx, &level, argv[3]) < 0)
+    return JS_EXCEPTION;
+  size_t buffer_len;
+  const uint8_t *bytes = JS_GetArrayBuffer(ctx, &buffer_len, argv[0]);
+  if (!bytes && JS_HasException(ctx)) return JS_EXCEPTION;
+  if (offset > buffer_len || len > buffer_len - offset || len > UINT_MAX)
+    return JS_ThrowRangeError(ctx, "Invalid gzip input range");
+  gzip_work *work = calloc(1, sizeof(*work));
+  if (!work) return JS_ThrowOutOfMemory(ctx);
+  if (len) {
+    work->input = malloc((size_t)len);
+    if (!work->input) {
+      free(work);
+      return JS_ThrowOutOfMemory(ctx);
+    }
+    memcpy(work->input, bytes + (size_t)offset, (size_t)len);
+  }
+  work->input_len = (unsigned int)len;
+  work->level = level;
+  work->ctx = JS_DupContext(ctx);
+  work->callback = JS_DupValue(ctx, argv[4]);
+  work->request.data = work;
+  int rc = uv_queue_work(g_loop, &work->request, compress_gzip, after_gzip);
+  if (rc < 0) free_gzip(work);
+  return JS_NewInt32(ctx, rc);
+}
+#endif
+
+typedef struct {
+  uv_random_t request;
+  JSContext *ctx;
+  JSValue buffer;
+  JSValue callback;
+} random_work;
+
+static void free_random_work(random_work *work) {
+  JS_FreeValue(work->ctx, work->buffer);
+  JS_FreeValue(work->ctx, work->callback);
+  JS_FreeContext(work->ctx);
+  free(work);
+}
+
+static void after_random(uv_random_t *request, int status, void *buffer, size_t length) {
+  (void)buffer;
+  (void)length;
+  random_work *work = request->data;
+  if (!g_exit_requested) {
+    JSValueConst arg = JS_NewInt32(work->ctx, status);
+    dispatch_callback(work->ctx, work->callback, 1, &arg);
+  }
+  free_random_work(work);
+}
+
+static JSValue native_random_bytes(JSContext *ctx, JSValueConst self, int argc,
+                                   JSValueConst *argv) {
+  (void)self;
+  size_t size;
+  uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, argv[0]);
+  if (!bytes && JS_HasException(ctx)) return JS_EXCEPTION;
+  if (argc < 2) return JS_NewInt32(ctx, uv_random(NULL, NULL, bytes, size, 0, NULL));
+
+  random_work *work = calloc(1, sizeof(*work));
+  if (!work) return JS_ThrowOutOfMemory(ctx);
+  // The ArrayBuffer stays private to randomBytes until libuv completes.
+  work->ctx = JS_DupContext(ctx);
+  work->buffer = JS_DupValue(ctx, argv[0]);
+  work->callback = JS_DupValue(ctx, argv[1]);
+  work->request.data = work;
+  int rc = uv_random(g_loop, &work->request, bytes, size, 0, after_random);
+  if (rc < 0) free_random_work(work);
+  return JS_NewInt32(ctx, rc);
 }
 
 #if defined(__APPLE__)
@@ -509,7 +1375,216 @@ extern char **environ;
 static char **host_environ(void) { return environ; }
 #endif
 
-/* Resolve the embedded platform modules in this runtime, without a disk loader. */
+#ifndef _WIN32
+static uv_poll_t stdin_poll;
+static bool stdin_initialized;
+static JSValue stdin_callback;
+
+static void stdin_ready(uv_poll_t *handle, int status, int events) {
+  JSValue arg = JS_NewInt32(g_ctx, status);
+  JSValue callback = JS_DupValue(g_ctx, stdin_callback);
+  dispatch_callback(g_ctx, callback, 1, &arg);
+  JS_FreeValue(g_ctx, callback);
+  JS_FreeValue(g_ctx, arg);
+}
+
+static JSValue watch_stdin(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  if (!argc || (!JS_IsNull(argv[0]) && !JS_IsFunction(ctx, argv[0])))
+    return JS_ThrowTypeError(ctx, "Expected a callback or null");
+  if (!stdin_initialized) {
+    if (JS_IsNull(argv[0])) return JS_UNDEFINED;
+    int rc = uv_poll_init(g_loop, &stdin_poll, STDIN_FILENO);
+    if (rc < 0) return JS_ThrowInternalError(ctx, "%s", uv_strerror(rc));
+    stdin_initialized = true;
+    stdin_callback = JS_UNDEFINED;
+  }
+  int rc = JS_IsNull(argv[0]) ? uv_poll_stop(&stdin_poll) :
+           uv_poll_start(&stdin_poll, UV_READABLE, stdin_ready);
+  if (rc < 0) return JS_ThrowInternalError(ctx, "%s", uv_strerror(rc));
+  JS_FreeValue(ctx, stdin_callback);
+  stdin_callback = JS_DupValue(ctx, argv[0]);
+  return JS_UNDEFINED;
+}
+#endif
+
+static JSValue call_module_api(JSContext *ctx, const char *method,
+                               const char *name, const char *parent) {
+  JSValue fn = JS_GetPropertyStr(ctx, g_api, method);
+  JSValue args[2] = {JS_NewString(ctx, name),
+                     parent ? JS_NewString(ctx, parent) : JS_UNDEFINED};
+  JSValue result = JS_EXCEPTION;
+  if (!JS_IsException(fn) && !JS_IsException(args[0]) &&
+      !JS_IsException(args[1]))
+    result = JS_Call(ctx, fn, JS_UNDEFINED, parent ? 2 : 1, args);
+  JS_FreeValue(ctx, args[1]);
+  JS_FreeValue(ctx, args[0]);
+  JS_FreeValue(ctx, fn);
+  return result;
+}
+
+static char *normalize_module(JSContext *ctx, const char *parent,
+                              const char *name, void *opaque) {
+  (void)opaque;
+  JSValue resolved = call_module_api(ctx, "resolveESModule", name, parent);
+  if (JS_IsException(resolved)) return NULL;
+  const char *path = JS_ToCString(ctx, resolved);
+  char *result = path ? js_strdup(ctx, path) : NULL;
+  JS_FreeCString(ctx, path);
+  JS_FreeValue(ctx, resolved);
+  return result;
+}
+
+static int builtin_exports(JSContext *ctx, JSModuleDef *module,
+                            JSValueConst exports, bool declare) {
+  JSPropertyEnum *props;
+  uint32_t count;
+  if (JS_GetOwnPropertyNames(ctx, &props, &count, exports,
+                            JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0)
+    return -1;
+  int result = 0;
+  for (uint32_t i = 0; i < count && result == 0; i++) {
+    const char *name = JS_AtomToCString(ctx, props[i].atom);
+    if (!name) {
+      result = -1;
+      break;
+    }
+    if (strcmp(name, "default") != 0) {
+      if (declare) {
+        result = JS_AddModuleExport(ctx, module, name);
+      } else {
+        JSValue value = JS_GetProperty(ctx, exports, props[i].atom);
+        result = JS_IsException(value) ? -1 :
+                 JS_SetModuleExport(ctx, module, name, value);
+      }
+    }
+    JS_FreeCString(ctx, name);
+  }
+  JS_FreePropertyEnum(ctx, props, count);
+  return result;
+}
+
+static int commonjs_exports(JSContext *ctx, JSModuleDef *module,
+                             JSValueConst names, JSValueConst exports,
+                             bool declare) {
+  uint32_t count;
+  JSValue length = JS_GetPropertyStr(ctx, names, "length");
+  int result = JS_IsException(length) ? -1 : JS_ToUint32(ctx, &count, length);
+  JS_FreeValue(ctx, length);
+  if (result < 0) return -1;
+  for (uint32_t i = 0; i < count; i++) {
+    JSValue entry = JS_GetPropertyUint32(ctx, names, i);
+    const char *name = JS_IsException(entry) ? NULL : JS_ToCString(ctx, entry);
+    JS_FreeValue(ctx, entry);
+    if (!name) return -1;
+    if (declare) {
+      result = JS_AddModuleExport(ctx, module, name);
+    } else {
+      JSValue value = JS_UNDEFINED;
+      if (JS_IsObject(exports)) {
+        JSAtom atom = JS_NewAtom(ctx, name);
+        if (atom == JS_ATOM_NULL) {
+          JS_FreeCString(ctx, name);
+          return -1;
+        }
+        int own = JS_GetOwnProperty(ctx, NULL, exports, atom);
+        if (own > 0) value = JS_GetProperty(ctx, exports, atom);
+        JS_FreeAtom(ctx, atom);
+        // As in Node, a throwing property accessor leaves the named export undefined.
+        if (own < 0 || JS_IsException(value)) {
+          JS_FreeValue(ctx, JS_GetException(ctx));
+          value = JS_UNDEFINED;
+        }
+      }
+      result = JS_SetModuleExport(ctx, module, name, value);
+    }
+    JS_FreeCString(ctx, name);
+    if (result < 0) return -1;
+  }
+  return 0;
+}
+
+static int init_module_bridge(JSContext *ctx, JSModuleDef *module) {
+  JSAtom atom = JS_GetModuleName(ctx, module);
+  const char *name = JS_AtomToCString(ctx, atom);
+  JS_FreeAtom(ctx, atom);
+  if (!name) return -1;
+  JSValue exports = call_module_api(ctx, "loadESModuleBridge", name, NULL);
+  bool builtin = strncmp(name, "node:", 5) == 0;
+  JS_FreeCString(ctx, name);
+  if (JS_IsException(exports)) return -1;
+  int result = 0;
+  if (builtin) {
+    if (JS_IsObject(exports)) result = builtin_exports(ctx, module, exports, false);
+  } else {
+    JSValue names = JS_GetModulePrivateValue(ctx, module);
+    result = commonjs_exports(ctx, module, names, exports, false);
+    JS_FreeValue(ctx, names);
+  }
+  if (result < 0) {
+    JS_FreeValue(ctx, exports);
+    return -1;
+  }
+  return JS_SetModuleExport(ctx, module, "default", exports);
+}
+
+static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque) {
+  (void)opaque;
+  bool builtin = strncmp(name, "node:", 5) == 0;
+  if (!builtin) {
+    JSValue format = call_module_api(ctx, "isESModule", name, NULL);
+    if (JS_IsException(format)) return NULL;
+    bool esm = JS_ToBool(ctx, format) > 0;
+    JS_FreeValue(ctx, format);
+    if (esm) {
+      JSValue path = JS_NewString(ctx, name);
+      if (JS_IsException(path)) return NULL;
+      JSValue source = native_read_file(ctx, JS_UNDEFINED, 1, &path);
+      JS_FreeValue(ctx, path);
+      if (JS_IsException(source)) return NULL;
+      size_t len;
+      const char *text = JS_ToCStringLen(ctx, &len, source);
+      JS_FreeValue(ctx, source);
+      if (!text) return NULL;
+      JSValue compiled = JS_Eval(ctx, text, len, name,
+                                 JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+      JS_FreeCString(ctx, text);
+      if (JS_IsException(compiled)) return NULL;
+      JSModuleDef *module = JS_VALUE_GET_PTR(compiled);
+      JS_FreeValue(ctx, compiled);
+      JSValue meta = JS_GetImportMeta(ctx, module);
+      if (JS_IsException(meta)) return NULL;
+      JSValue url = call_module_api(ctx, "moduleURL", name, NULL);
+      int result = JS_IsException(url) ? -1 :
+                   JS_SetPropertyStr(ctx, meta, "url", url);
+      if (result >= 0)
+        result = JS_SetPropertyStr(ctx, meta, "filename", JS_NewString(ctx, name));
+      JS_FreeValue(ctx, meta);
+      return result < 0 ? NULL : module;
+    }
+  }
+
+  JSModuleDef *module = JS_NewCModule(ctx, name, init_module_bridge);
+  if (!module || JS_AddModuleExport(ctx, module, "default") < 0) return NULL;
+  if (builtin) {
+    JSValue exports = call_module_api(ctx, "loadESModuleBridge", name, NULL);
+    if (JS_IsException(exports)) return NULL;
+    int result = JS_IsObject(exports) ?
+                 builtin_exports(ctx, module, exports, true) : 0;
+    JS_FreeValue(ctx, exports);
+    if (result < 0) return NULL;
+  } else {
+    JSValue names = call_module_api(ctx, "commonJSExportNames", name, NULL);
+    if (JS_IsException(names)) return NULL;
+    if (commonjs_exports(ctx, module, names, JS_UNDEFINED, true) < 0) {
+      JS_FreeValue(ctx, names);
+      return NULL;
+    }
+    JS_SetModulePrivateValue(ctx, module, names);
+  }
+  return module;
+}
+
+/* Resolve the embedded platform modules in this runtime. */
 static JSValue platform_installer(JSContext *ctx, JSValueConst this_val,
                                   int argc, JSValueConst *argv) {
   if (!js_init_module_os(ctx, "jx:os") || !js_init_module_std(ctx, "jx:std") ||
@@ -540,10 +1615,45 @@ static JSValue make_natives(JSContext *ctx, int argc, char **argv) {
   JSValue n = JS_NewObject(ctx);
   if (JS_IsException(n)) return n;
   JS_SetPropertyStr(ctx, n, "assertSource", JS_NewStringLen(ctx, (const char *)qn_assert_js, qn_assert_js_len));
+  JS_SetPropertyStr(ctx, n, "streamSource", JS_NewStringLen(ctx, (const char *)qn_stream_js, qn_stream_js_len));
+  JS_SetPropertyStr(ctx, n, "hashSource", JS_NewStringLen(ctx, (const char *)qn_hash_js, qn_hash_js_len));
+  JS_SetPropertyStr(ctx, n, "formatSource", JS_NewStringLen(ctx, (const char *)qn_format_js, qn_format_js_len));
+#ifndef _WIN32
+  set_fn(ctx, n, "watchStdin", watch_stdin, 1);
+#endif
   set_fn(ctx, n, "platformInstaller", platform_installer, 0);
   set_fn(ctx, n, "access", native_access, 2);
   set_fn(ctx, n, "errName", native_error_name, 1);
+  set_fn(ctx, n, "openFd", native_open_fd, 4);
+  set_fn(ctx, n, "pathOperation", native_path_operation, 3);
+  set_fn(ctx, n, "rename", native_rename, 3);
+  JS_SetPropertyStr(ctx, n, "syncOpenFlag", JS_NewInt32(ctx, UV_FS_O_SYNC));
+  set_fn(ctx, n, "closeFd", native_close_fd, 2);
+  JS_SetPropertyStr(ctx, n, "writeOpenFlags", JS_NewInt32(ctx, UV_FS_O_CREAT | UV_FS_O_TRUNC | UV_FS_O_WRONLY));
+  set_fn(ctx, n, "writeChunk", native_write_chunk, 5);
+  set_fn(ctx, n, "readChunk", native_read_chunk, 2);
+  set_fn(ctx, n, "readFd", native_read_fd, 5);
+  set_fn(ctx, n, "hostname", native_hostname, 0);
+  set_fn(ctx, n, "lookupAddress", native_lookup, 4);
+  set_fn(ctx, n, "randomBytes", native_random_bytes, 2);
+#ifdef JXNODE_CURL
+  set_fn(ctx, n, "httpGet", native_http_get, 4);
+  bool has_tls = (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_SSL) != 0;
+  JS_SetPropertyStr(ctx, n, "httpTLS", JS_NewBool(ctx, has_tls));
+#endif
+  set_fn(ctx, n, "ipFamily", native_ip_family, 1);
+  set_fn(ctx, n, "canonicalIP", native_canonical_ip, 1);
+#ifdef JXNODE_ZLIB
+  set_fn(ctx, n, "gzipOpen", native_gzip_open, 1);
+  set_fn(ctx, n, "gzipStep", native_gzip_step, 5);
+  set_fn(ctx, n, "gzipClose", native_gzip_close, 1);
+  set_fn(ctx, n, "gzip", native_gzip, 5);
+#endif
+  JS_SetPropertyStr(ctx, n, "addrConfig", JS_NewInt32(ctx, AI_ADDRCONFIG));
+  JS_SetPropertyStr(ctx, n, "v4Mapped", JS_NewInt32(ctx, AI_V4MAPPED));
+  JS_SetPropertyStr(ctx, n, "allAddresses", JS_NewInt32(ctx, AI_ALL));
   set_fn(ctx, n, "stat", native_stat, 1);
+  set_fn(ctx, n, "statfs", native_statfs, 2);
   set_fn(ctx, n, "realpath", native_realpath, 1);
   set_fn(ctx, n, "readFile", native_read_file, 1);
   set_fn(ctx, n, "realmEvaluator", native_realm_eval, 0);
@@ -555,6 +1665,14 @@ static JSValue make_natives(JSContext *ctx, int argc, char **argv) {
   set_fn(ctx, n, "runInNewContext", native_run_in_new_context, 1);
   set_fn(ctx, n, "armTimer", native_arm_timer, 2);
   set_fn(ctx, n, "armImmediate", native_arm_immediate, 2);
+  if (http_server_add_natives(ctx, n, g_loop, dispatch_callback) < 0) {
+    JS_FreeValue(ctx, n);
+    return JS_EXCEPTION;
+  }
+  if (worker_experiment_install(ctx, n, g_loop, dispatch_callback) < 0) {
+    JS_FreeValue(ctx, n);
+    return JS_EXCEPTION;
+  }
   if (spawn_add_natives(ctx, n, g_loop, dispatch_callback) < 0) {
     JS_FreeValue(ctx, n);
     return JS_EXCEPTION;
@@ -567,12 +1685,15 @@ static JSValue make_natives(JSContext *ctx, int argc, char **argv) {
            nv->minor, nv->patch);
   JS_SetPropertyStr(ctx, n, "nodeVersion", JS_NewString(ctx, node_version));
   uv_utsname_t uname;
-  if (uv_os_uname(&uname) == 0) {
+  int uname_status = uv_os_uname(&uname);
+  if (uname_status == 0) {
     const char *arch = uname.machine;
     if (strcmp(arch, "x86_64") == 0 || strcmp(arch, "AMD64") == 0) arch = "x64";
     else if (strcmp(arch, "aarch64") == 0) arch = "arm64";
     JS_SetPropertyStr(ctx, n, "arch", JS_NewString(ctx, arch));
   }
+  JS_SetPropertyStr(ctx, n, "osType", uname_status < 0 ? JS_NewInt32(ctx, uname_status)
+                                                      : JS_NewString(ctx, uname.sysname));
   JS_SetPropertyStr(ctx, n, "platform", JS_NewString(ctx, platform_name()));
   JS_SetPropertyStr(ctx, n, "quickjsVersion", JS_NewString(ctx, QJS_VERSION_STR));
   JS_SetPropertyStr(ctx, n, "napiVersion",
@@ -796,6 +1917,23 @@ static void run_loop(JSContext *ctx) {
 }
 
 static int run(JSContext *ctx, qjsnapi_host *host, int argc, char **argv) {
+#ifdef JXNODE_WASM
+  if (jxnode_install_wasm(ctx) < 0) return report_exception(ctx);
+#endif
+#ifdef JXNODE_JAXCORE_FILE
+  if (file_root) {
+    JSValue jaxcore = JS_NewObject(ctx);
+    if (JS_IsException(jaxcore)) return report_exception(ctx);
+    if (jxnode_install_host_file(ctx, host, jaxcore, file_root) < 0) {
+      JS_FreeValue(ctx, jaxcore);
+      return report_exception(ctx);
+    }
+    JSValue global = JS_GetGlobalObject(ctx);
+    int rc = JS_SetPropertyStr(ctx, global, "jaxcore", jaxcore);
+    JS_FreeValue(ctx, global);
+    if (rc < 0) return report_exception(ctx);
+  }
+#endif
   JSValue boot = JS_Eval(ctx, (const char *)qn_bootstrap_js, qn_bootstrap_js_len,
                          "quickjs-napi:bootstrap", JS_EVAL_TYPE_GLOBAL);
   if (JS_IsException(boot)) return report_exception(ctx);
@@ -809,6 +1947,7 @@ static int run(JSContext *ctx, qjsnapi_host *host, int argc, char **argv) {
   JS_FreeValue(ctx, boot);
   if (JS_IsException(api)) return report_exception(ctx);
   g_api = api;
+  JS_SetModuleLoaderFunc(JS_GetRuntime(ctx), normalize_module, load_module, NULL);
   JS_SetHostPromiseRejectionTracker(JS_GetRuntime(ctx), rejection_tracker, NULL);
   qjsnapi_host_set_uncaught_handler(host, on_napi_uncaught, NULL);
   qjsnapi_host_set_checkpoint(host, host_checkpoint, NULL);
@@ -848,6 +1987,7 @@ static int run(JSContext *ctx, qjsnapi_host *host, int argc, char **argv) {
   qjsnapi_host_set_uncaught_handler(host, NULL, NULL);
   qjsnapi_host_set_checkpoint(host, NULL, NULL);
   JS_SetHostPromiseRejectionTracker(JS_GetRuntime(ctx), NULL, NULL);
+  JS_SetModuleLoaderFunc(JS_GetRuntime(ctx), NULL, NULL, NULL);
   free_rejections(ctx);
   g_api = JS_UNDEFINED;
   JS_FreeValue(ctx, api);
@@ -859,6 +1999,12 @@ static JSValue js_gc_fn(JSContext *ctx) {
 }
 
 static void close_host_handles(void) {
+#ifndef _WIN32
+  if (stdin_initialized) {
+    uv_close((uv_handle_t *)&stdin_poll, NULL);
+    JS_FreeValue(g_ctx, stdin_callback);
+  }
+#endif
   uv_close((uv_handle_t *)&g_timer, NULL);
   uv_close((uv_handle_t *)&g_check, NULL);
   uv_close((uv_handle_t *)&g_idle, NULL);
@@ -871,17 +2017,27 @@ static const char kNoForcePolicy[] =
 
 /* Parses the option argv[*i] (and its value, advancing *i). Returns 1 when
  * -e ends the options, 0 otherwise, -1 after printing an error. In
- * NODE_OPTIONS, shared with Node.js, the options quickjs-napi does not know
+ * NODE_OPTIONS, shared with Node.js, the options jxnode does not know
  * (--max-old-space-size, --use-openssl-ca, ...) and -e are ignored. */
 static int parse_option(int argc, char **argv, int *i, int *force_policy,
                         bool from_env) {
   const char *opt = argv[*i];
+#ifdef JXNODE_JAXCORE_FILE
+  if (!from_env && strcmp(opt, "--jaxcore-file-root") == 0) {
+    if (*i + 1 >= argc || file_root) {
+      fprintf(stderr, "jxnode: --jaxcore-file-root requires one directory, once\n");
+      return -1;
+    }
+    file_root = argv[++*i];
+    return 0;
+  }
+#endif
   size_t n = strlen(kForcePolicy);
   bool is_eval = strcmp(opt, "-e") == 0 || strcmp(opt, "--eval") == 0;
   bool is_require = strcmp(opt, "-r") == 0 || strcmp(opt, "--require") == 0;
   if ((is_eval && !from_env) || is_require) {
     if (*i + 1 >= argc) {
-      fprintf(stderr, "quickjs-napi: %s requires an argument\n", opt);
+      fprintf(stderr, "jxnode: %s requires an argument\n", opt);
       return -1;
     }
     const char *value = argv[++*i];
@@ -896,7 +2052,7 @@ static int parse_option(int argc, char **argv, int *i, int *force_policy,
   }
   if (is_require) {
     if (g_preload_count == MAX_PRELOADS) {
-      fprintf(stderr, "quickjs-napi: too many --require options\n");
+      fprintf(stderr, "jxnode: too many --require options\n");
       return -1;
     }
     g_preloads[g_preload_count++] = opt;
@@ -912,7 +2068,7 @@ static int parse_option(int argc, char **argv, int *i, int *force_policy,
              strcmp(opt + n, "=false") == 0) {
     *force_policy = 0;
   } else if (!from_env) {
-    fprintf(stderr, "quickjs-napi: bad option: %s\n", opt);
+    fprintf(stderr, "jxnode: bad option: %s\n", opt);
     return -1;
   }
   return 0;
@@ -930,7 +2086,7 @@ static int parse_node_options(int *force_policy) {
   for (char *t = strtok(g_node_options_copy, " \t"); t;
        t = strtok(NULL, " \t")) {
     if (count == 64) {
-      fprintf(stderr, "quickjs-napi: NODE_OPTIONS has too many options\n");
+      fprintf(stderr, "jxnode: NODE_OPTIONS has too many options\n");
       return -1;
     }
     tokens[count++] = t;
@@ -964,7 +2120,7 @@ int main(int argc, char **argv) {
     for (int k = 0; k < 2; k++) {
       int fd = _fileno(streams[k]);
       if (fd >= 0 && _setmode(fd, _O_BINARY) == -1)
-        fprintf(stderr, "quickjs-napi: cannot set binary mode on fd %d: %s\n",
+        fprintf(stderr, "jxnode: cannot set binary mode on fd %d: %s\n",
                 fd, strerror(errno));
     }
   }
@@ -975,7 +2131,7 @@ int main(int argc, char **argv) {
   if (script >= argc && !g_eval_code) {
     fprintf(stderr,
             "usage: %s [options] <script.js> [args...]\n"
-            "quickjs-napi: Node-API %u for QuickJS %s\n",
+            "jxnode: Node-API %u for QuickJS %s\n",
             argv[0], qjsnapi_napi_version(), QJS_VERSION_STR);
     return 2;
   }
@@ -988,13 +2144,13 @@ int main(int argc, char **argv) {
   g_api = JS_UNDEFINED;
   JSRuntime *rt = JS_NewRuntime();
   if (!rt) {
-    fprintf(stderr, "quickjs-napi: cannot allocate the JS runtime\n");
+    fprintf(stderr, "jxnode: cannot allocate the JS runtime\n");
     return 1;
   }
   js_std_init_handlers(rt);
   JSContext *ctx = JS_NewContext(rt);
   if (!ctx) {
-    fprintf(stderr, "quickjs-napi: cannot allocate the JS context\n");
+    fprintf(stderr, "jxnode: cannot allocate the JS context\n");
     js_std_free_handlers(rt);
     JS_FreeRuntime(rt);
     return 1;

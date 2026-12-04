@@ -1,30 +1,49 @@
 // Optional desktop adapters backed by the upstream JavaScript implementations.
 const modules = require('module');
 modules.enableDesktopCompatibility();
+modules.registerCommonJSExportDetector(require('cjs-module-lexer').parse);
 function register(name, value) { modules.registerBuiltin(name, value); }
 register('events', require('events/'));
-register('stream', require('readable-stream/lib/ours/browser.js'));
-const crypto = {};
-register('crypto', crypto);
-const {sha1, md5} = require('@noble/hashes/legacy');
-const {sha256} = require('@noble/hashes/sha256');
-Object.assign(crypto, {
-  createHash(algorithm) {
-    const factory = {sha1, sha256, md5}[algorithm.toLowerCase()];
-    if (!factory) throw new Error('Unsupported hash algorithm: ' + algorithm);
-    const hash = factory.create();
-    return {
-      update(data, encoding) {
-        hash.update(typeof data === 'string' ? Buffer.from(data, encoding) : data);
-        return this;
-      },
-      digest(encoding) {
-        const result = Buffer.from(hash.digest());
-        return encoding ? result.toString(encoding) : result;
-      },
-    };
-  },
-});
+const {Event, EventTarget} = require('event-target-shim');
+if (typeof globalThis.Event === 'undefined') globalThis.Event = Event;
+if (typeof globalThis.EventTarget === 'undefined') globalThis.EventTarget = EventTarget;
+if (typeof globalThis.CustomEvent === 'undefined') {
+  globalThis.CustomEvent = class CustomEvent extends globalThis.Event {
+    #detail;
+    constructor(type, options = {}) {
+      super(type, options);
+      this.#detail = options?.detail ?? null;
+    }
+    get detail() { return this.#detail; }
+  };
+}
+const stream = require('readable-stream/lib/ours/browser.js');
+const streamPromises = stream.promises;
+// The browser wrapper inherits this property. Node also exposes it to ESM.
+Object.defineProperty(stream, 'promises', {value: streamPromises, enumerable: true, configurable: true});
+register('stream', stream);
+register('stream/promises', streamPromises);
+function loadURLClasses() {
+  const needsEncoder = typeof globalThis.TextEncoder === 'undefined';
+  const needsDecoder = typeof globalThis.TextDecoder === 'undefined';
+  // whatwg-url captures these UTF-8 helpers during initialization.
+  if (needsEncoder) globalThis.TextEncoder = class {
+    encode(text = '') { return Buffer.from(String(text), 'utf8'); }
+  };
+  if (needsDecoder) globalThis.TextDecoder = class {
+    decode(bytes) { return Buffer.from(bytes).toString('utf8'); }
+  };
+  try {
+    const {URL, URLSearchParams} = require('whatwg-url');
+    return {URL, URLSearchParams};
+  } finally {
+    if (needsEncoder) delete globalThis.TextEncoder;
+    if (needsDecoder) delete globalThis.TextDecoder;
+  }
+}
+const urlClasses = loadURLClasses();
+Object.assign(require('url'), urlClasses);
+Object.assign(globalThis, urlClasses);
 require('util').inherits = (ctor, superCtor) => {
   Object.defineProperty(ctor, 'super_', {value: superCtor, writable: true, configurable: true});
   Object.setPrototypeOf(ctor.prototype, superCtor.prototype);

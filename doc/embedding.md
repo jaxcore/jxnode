@@ -2,7 +2,7 @@
 
 The library `qjsnapi` can be embedded in any application that uses QuickJS.
 `include/qjsnapi.h` is its whole public interface besides Node-API itself.
-The `quickjs-napi` executable ([host.md](host.md)) is one such embedder, and
+The `jxnode` executable ([host.md](host.md)) is one such embedder, and
 `test/unit/test_embed.c` is a complete, tested example.
 
 - [Lifecycle at a glance](#lifecycle-at-a-glance)
@@ -361,7 +361,7 @@ them:
 | macOS | whole archive (`-force_load`); addons are linked with `-undefined dynamic_lookup`. |
 | Windows (MinGW) | whole archive; the definitions carry `__declspec(dllexport)` (`NAPI_EXTERN`; libuv is built with `BUILDING_UV_SHARED`). node-gyp addons import from `node.exe` and are redirected to the running process by node-gyp's delay-load hook. |
 
-`CMakeLists.txt` does all of this for the `quickjs-napi` target; an embedder
+`CMakeLists.txt` does all of this for the `jxnode` target; an embedder
 can copy that setup. `tools/check_exports.py <executable>` verifies that every
 Node-API function is exported.
 
@@ -384,8 +384,8 @@ target_link_libraries(my_app PRIVATE qjsnapi::static)   # or qjsnapi::shared
 | `qjsnapi::core` | `libqjsnapi.a` alone, to link **your own** QuickJS and libuv |
 | `qjsnapi::quickjs`, `qjsnapi::uv` | the bundled `libqjs.a` and `libuv.a` |
 | `qjsnapi::shared` | the shared library (`libqjsnapi.so`, `libqjsnapi.dylib`, `qjsnapi.dll`) |
-| `qjsnapi::addon` | usage requirements of a `.node` addon for the `quickjs-napi` executable |
-| `qjsnapi::quickjs-napi` | the executable |
+| `qjsnapi::addon` | usage requirements of a `.node` addon for the `jxnode` executable |
+| `qjsnapi::jxnode` | the executable |
 
 `test/package/CMakeLists.txt` uses each of them; it is what the release
 workflow runs on every package.
@@ -408,7 +408,7 @@ atoms, and values cannot cross between them). Limits:
   delay-load hook redirects that to the *executable* of the process, not to
   `qjsnapi.dll`: they cannot load in a program that uses the DLL. Use the
   static archives (exporting the symbols from the executable, as above), or
-  `quickjs-napi.exe`. Addons linked against `libqjsnapi.dll.a` instead load
+  `jxnode.exe`. Addons linked against `libqjsnapi.dll.a` instead load
   normally.
 - **Linux, BSD, macOS:** addons find the symbols in the shared library, which
   is loaded globally with the executable; nothing else is needed.

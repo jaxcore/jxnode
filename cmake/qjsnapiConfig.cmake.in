@@ -1,4 +1,4 @@
-# CMake package of quickjs-napi @PROJECT_VERSION@ (Node-API on QuickJS).
+# CMake package of jxnode @PROJECT_VERSION@ (Node-API on QuickJS).
 #
 #   find_package(qjsnapi CONFIG REQUIRED)
 #
@@ -12,8 +12,8 @@
 #   qjsnapi::uv            the bundled libuv.a
 #   qjsnapi::shared        the shared library, QuickJS and libuv inside
 #   qjsnapi::addon         usage requirements of a .node addon
-#   qjsnapi::quickjs-napi  the executable
-# qjsnapi::shared and qjsnapi::quickjs-napi exist only when the package has
+#   qjsnapi::jxnode  the executable
+# qjsnapi::shared and qjsnapi::jxnode exist only when the package has
 # them (QJSNAPI_HAS_SHARED, QJSNAPI_HAS_HOST).
 
 @PACKAGE_INIT@
@@ -76,9 +76,9 @@ if(NOT TARGET qjsnapi::core)
 
   set(QJSNAPI_HAS_HOST @QJSNAPI_PKG_HOST@)
   if(QJSNAPI_HAS_HOST)
-    add_executable(qjsnapi::quickjs-napi IMPORTED)
+    add_executable(qjsnapi::jxnode IMPORTED)
     set_target_properties(
-      qjsnapi::quickjs-napi
+      qjsnapi::jxnode
       PROPERTIES IMPORTED_LOCATION
                  "${PACKAGE_PREFIX_DIR}/@QJSNAPI_PKG_HOST_FILE@")
   endif()
@@ -91,7 +91,7 @@ if(NOT TARGET qjsnapi::core)
     PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${_qjsnapi_include}"
                INTERFACE_COMPILE_DEFINITIONS BUILDING_NODE_EXTENSION)
   if(WIN32 AND QJSNAPI_HAS_HOST)
-    # Imports from quickjs-napi.exe, through its import library.
+    # Imports from jxnode.exe, through its import library.
     set_target_properties(
       qjsnapi::addon
       PROPERTIES INTERFACE_LINK_LIBRARIES

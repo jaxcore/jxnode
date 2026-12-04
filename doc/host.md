@@ -1,7 +1,7 @@
-# The `quickjs-napi` executable
+# The `jxnode` executable
 
-`quickjs-napi` is a small Node.js-like runtime built on the library. It runs
-CommonJS scripts, loads `.node` addons with `require`, and provides the subset
+`jxnode` is a small Node.js-like runtime built on the library. It runs
+CommonJS and ES module scripts, loads `.node` addons with `require`, and provides the subset
 of Node.js that addon packages and their tests need. It is also the reference
 embedder of the library ([embedding.md](embedding.md)).
 
@@ -21,8 +21,8 @@ the executable at build time by `cmake/embed.cmake`) and `host/spawn.c`
 ## Command line
 
 ```sh
-quickjs-napi [options] script.js [args...]
-quickjs-napi [options] -e <code> [args...]
+jxnode [options] script.js [args...]
+jxnode [options] -e <code> [args...]
 ```
 
 | Option | Effect |
@@ -43,16 +43,31 @@ quickjs-napi [options] -e <code> [args...]
 Examples:
 
 ```sh
-quickjs-napi app.js --verbose
-quickjs-napi -e "console.log(require('./build/Release/addon.node').hello())"
-quickjs-napi -r ./setup.js test.js
-NODE_OPTIONS="--require ./setup.js" quickjs-napi test.js
+jxnode app.js --verbose
+jxnode -e "console.log(require('./build/Release/addon.node').hello())"
+jxnode -r ./setup.js test.js
+NODE_OPTIONS="--require ./setup.js" jxnode test.js
 ```
 
 ## Modules
 
-The script runs as a **CommonJS module**: `require`, `module`, `exports`,
-`__filename` and `__dirname` are defined as in Node.js.
+CommonJS entry scripts have `require`, `module`, `exports`, `__filename`
+and `__dirname`. The executable loads `.mjs` entry scripts and `.js` entry
+scripts in a package with `"type": "module"` as ES modules.
+
+The ES module loader supports static imports, dynamic `import()`, relative
+paths with explicit filenames, file URLs, and package exports with the
+`import` condition. `import.meta.url` is a file URL. Both loaders resolve
+package-local `#` aliases from the nearest `package.json` `imports` map,
+with exact keys, wildcard keys, and conditional targets. The active loader
+selects `import` or `require` along with `node`, `node-addons`, and
+`default`. Maps that offer `module-sync` can supply a `default` branch
+for jxnode.
+Available Node built-ins expose their default export and enumerable named
+exports. Imported CommonJS modules expose a default export. The
+`jxnode-node-compat` preload also uses `cjs-module-lexer` to discover named
+exports and re-exports before running CommonJS code. Named imports capture
+the values at evaluation time.
 
 `require(id)` resolves like Node.js for what addon packages use:
 
@@ -66,7 +81,7 @@ The script runs as a **CommonJS module**: `require`, `module`, `exports`,
 
 | Extension | Loaded as |
 |---|---|
-| `.js` | CommonJS module, wrapped in a function like Node.js |
+| `.js`, `.cjs` | CommonJS wrapper when loaded by `require` |
 | `.json` | parsed JSON |
 | `.node` | Node-API addon through [`qjsnapi_load_addon`](embedding.md#qjsnapi_load_addon) |
 
@@ -74,7 +89,7 @@ Modules are cached by resolved path (`require.cache`); deleting a cache entry
 and requiring the addon again runs its initializer again with a new env, like
 `process.dlopen`.
 
-`module.registerBuiltin(name, exports)` is a quickjs-napi extension that lets
+`module.registerBuiltin(name, exports)` is a jxnode extension that lets
 a script provide a builtin module (the test harnesses use it to provide
 `assert`).
 
@@ -91,7 +106,7 @@ a script provide a builtin module (the test harnesses use it to provide
 | `print`, `scriptArgs` | quickjs-libc helpers |
 
 `process.versions.node` is deliberately **not** set, so that packages do not
-take quickjs-napi for Node.js itself.
+take jxnode for Node.js itself.
 
 ## Builtin modules
 
@@ -100,19 +115,34 @@ Minimal subsets, providing what addon packages and the test suites use:
 | Module | Provides |
 |---|---|
 | `module` | `builtinModules`, `createRequire`, `registerBuiltin` |
+| `assert` | The host assertion subset includes `strictEqual`, `deepStrictEqual`, `throws`, and `rejects`. Available to scripts by default. |
+| `node:test` | Direct script execution of top-level `test(name, fn)`. Runs synchronous and promise-returning functions in registration order, prints TAP results, and sets exit code 1 on failure. The bare `test` package name remains available to applications. The CLI test discovery flag, subtests, hooks, and callback-style tests are outside this subset. |
 | `timers` | the timer functions |
 | `timers/promises` | `setTimeout`, `setImmediate` returning promises |
 | `buffer` | `Buffer`, `kMaxLength` |
-| `util` | `promisify`, `types` (`isArrayBuffer`, `isSharedArrayBuffer`, `isAnyArrayBuffer`, `isArrayBufferView`, `isTypedArray`, `isDataView`, `isDate`, `isPromise`, `isRegExp`, `isNativeError`, ...) |
-| `url` | `pathToFileURL`, `fileURLToPath` |
+| `util` | `format`, `formatWithOptions`, and a diagnostic `inspect` subset covering depth, colors, hidden fields, and circular references. Also provides `isDeepStrictEqual`, `parseEnv`, ANSI `styleText`, `promisify`, `stripVTControlCharacters`, and type checks such as `types.isArrayBuffer`. The UTF-8 `TextDecoder` is available here and globally, with streaming, fatal-error, and BOM handling. |
+| `url` | `pathToFileURL` and `fileURLToPath`. The desktop preload also supplies the WHATWG `URL` and `URLSearchParams` classes through `whatwg-url`, both as module exports and as globals. |
+| `fs` | The default host provides path-based `createReadStream()` and `createWriteStream()` with backpressure, asynchronous libuv I/O and automatic descriptor cleanup. They support sequential reads and truncating writes. The desktop filesystem adapter includes callback-based `open()` and `close()` through libuv, plus `openSync()`, `readSync()`, and `closeSync()` for numeric file descriptors. Path-based operations include `readFileSync()`, `statSync()`, and `statfsSync()` with numeric or BigInt fields. `readSync()` accepts typed arrays and `DataView` and supports both a file position and the descriptor’s current cursor. |
+| `fs/promises` | The default host provides asynchronous, read-only `readFile(path[, encoding])` using libuv. It returns a Buffer by default and preserves binary data, including a BOM. The desktop filesystem adapter exposes promise-based operations, accepts file URL objects, and shares `constants` with `fs`. `rename()`, `unlink()`, and `rm()` use asynchronous libuv operations. `rm()` supports recursive removal, `force`, and retry options. A trailing separator on a symlink does not cause `rm()` to remove the target directory. |
+| `os` | The desktop adapter provides `arch()`, `hostname()`, `type()`, `platform()`, `endianness()`, `tmpdir()`, `homedir()`, and `EOL`. |
+| `querystring` | Legacy query parsing and serialization, including repeated keys, custom separators, and percent escaping. |
+| `stream`, `stream/promises` | The default host embeds readable-stream 4.7.0 and loads it on demand. It supplies Readable, Writable and Transform streams and the promise-based `pipeline()` and `finished()` helpers. |
+| `dns`, `dns/promises` | Asynchronous hostname lookup via the operating system, callback and promise APIs, address-family selection, and result ordering. DNS record queries such as `resolve4()` require a separate resolver implementation. |
+| `crypto` | Synchronous and callback-based `randomBytes()` and synchronous `getRandomValues()` use libuv’s operating system random source. `getRandomValues()` fills an integer typed-array view in place, up to 65,536 bytes. The default host also supplies incremental `createHash()` and one-shot `hash()` for SHA-1, SHA-256, and MD5 using the embedded @noble/hashes 1.8.0 algorithms. Hash objects support `update()` / `digest()` and direct `setEncoding()`, `write()`, `end()`, and `read()` calls. Full Transform stream plumbing is outside this subset. |
+| `zlib` | Asynchronous, one-shot `gzip(input[, { level }], callback)` in hosts built with zlib. Accepts strings, buffers, typed-array views, and ArrayBuffers. The streaming `createGzip([options])` transform uses one gzip member across chunks, accepts the compression level and releases its compressor on destruction. |
+| `http` | `STATUS_CODES` and asynchronous, buffered `get(url[, options][, callback])` for absolute HTTP URLs in hosts built with libcurl. Supports request headers and response status, headers, and body. The built-in HTTP/1 listener supports `createServer(handler)`, `listen(port[, ip][, callback])`, `address()` and `close([callback])`. Handlers receive GET/HEAD method, URL and headers and can complete a single buffered response with `writeHead(status, headers)` and `end(data)`. Connections close after each response. Request bodies, keep-alive and streamed response writes are outside this subset. |
+| `https` | Buffered `get()` for absolute HTTPS URLs when libcurl supports TLS. Uses libcurl’s certificate trust configuration and verifies certificates and hostnames. The `createServer()` export reports `ERR_NOT_IMPLEMENTED` until server support is available. |
+| `http2` | Import compatibility for the desktop preload. `connect()`, `createServer()`, and `createSecureServer()` report `ERR_NOT_IMPLEMENTED`. |
+| `tls` | `checkServerIdentity()` for certificate names containing ASCII DNS patterns or IP addresses. The `connect()` export reports `ERR_NOT_IMPLEMENTED` until the host provides TLS sockets. |
 | `vm` | `runInNewContext(code)`: evaluates in a new realm of the same runtime |
-| `child_process` | `spawnSync` and `spawn` (below) |
+| `child_process` | `spawnSync`, `spawn`, `exec`, `execFile`, and `execSync` (below) |
 | `events` | a minimal `EventEmitter` |
+| `worker_threads` | With desktop compatibility enabled, `MessageChannel` and `MessagePort` support same-thread asynchronous delivery, cloning of serializable values, and port lifecycle methods. The CLI includes one-shot local ESM workers with string input and reply. See the [worker experiment and design note](worker-threads.md). |
 
 ### `child_process`
 
-Children are started directly, **without a shell**, with libuv's `uv_spawn`
-(`host/spawn.c`):
+The child process APIs use libuv's `uv_spawn` (`host/spawn.c`). `spawn` and
+`spawnSync` start executables directly.
 
 - `spawnSync(file, args, options)` runs the child on a private libuv loop
   until it exits and its pipes are drained. Options: `env`, `cwd`, `stdio`
@@ -125,6 +155,15 @@ Children are started directly, **without a shell**, with libuv's `uv_spawn`
   and `setEncoding`, then `exit` and `close` events, `kill(signal)`, and an
   `error` event when it cannot start. An asynchronous child's stdin is never a
   pipe: it reads end-of-file.
+- `exec(command, options, callback)` runs a command in a shell. `execFile`
+  runs an executable with an argument list and can opt into shell execution.
+  Both return a child and deliver buffered `stdout` and `stderr` to the
+  callback. With `util.promisify`, the promise resolves to `{ stdout, stderr }`
+  and exposes the child as `.child`.
+- `execSync(command, options)` runs a shell command and returns its stdout,
+  as a `Buffer` by default. On failure it throws with exit status and captured
+  output when available. The buffered helpers accept `encoding`, `cwd`, `env`,
+  `timeout`, `killSignal`, and `maxBuffer`.
 
 Every child of the test suites is the same executable (`process.execPath`), so
 the tests that spawn processes run on every platform.
@@ -185,7 +224,6 @@ macrotasks.
 
 - ES modules (`import`, `.mjs`), `package.json` `"exports"` maps and
   conditional exports;
-- `worker_threads`, `async_hooks` (and therefore `AsyncLocalStorage`),
-  `domain`;
+- Worker creation, full `async_hooks` context propagation, and `domain`;
 - most of the Node.js standard library (`fs`, `net`, `http`, `crypto`, ...):
   only the modules listed above exist.

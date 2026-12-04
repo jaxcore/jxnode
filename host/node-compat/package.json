@@ -4,8 +4,10 @@
   "private": true,
   "main": "index.cjs",
   "dependencies": {
+    "cjs-module-lexer": "2.3.0",
+    "event-target-shim": "6.0.2",
     "events": "3.3.0",
     "readable-stream": "4.7.0",
-    "@noble/hashes": "1.8.0"
+    "whatwg-url": "14.2.0"
   }
 }

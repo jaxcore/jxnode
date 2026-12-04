@@ -1,22 +1,68 @@
 # jxnode
 
-jxnode is a fork of [quickjs-napi](https://github.com/napi-bindings/quickjs-napi). It builds the Node-API host and embedding libraries against Jaxcore JS. An optional desktop compatibility layer runs a pinned upstream Jest CLI in a single Jaxcore JS process.
+jxnode runs JavaScript and native Node-API addons on the desktop using Jaxcore JS. It builds on quickjs-napi’s CommonJS loader, libuv event loop, and embedding API. The fork adds the `jxnode` executable, a desktop compatibility preload for Jest, and an optional directory-scoped `jaxcore.file` API for scripts and embedders. See the [original quickjs-napi README](QUICKJS-NAPI-README.md) and [upstream repository](https://github.com/napi-bindings/quickjs-napi).
 
-The executable is called `quickjs-napi`. It loads native Node-API addons and provides the upstream CommonJS loader and subset of Node builtins.
+## Projects using jxnode
+
+- [Jaxcore Neutrino](https://github.com/jaxcore/jaxcore-neutrino) is the first intended consumer.
+- Jaxcore Command is planned to use jxnode later.
+
+## Compatibility and test coverage
+
+| Area | Coverage |
+|---|---|
+| Native addons | Upstream implements all 155 stable Node-API v10 functions and uses Node.js 22.23.4 as its reference. The build example below loads the same compiled addon in both runtimes. See [known differences](doc/compatibility.md). |
+| JavaScript packages | The fork exercises Jest 30.4.2 in a single process, including its native resolver, an asynchronous assertion, and failure reporting. See [how to run the fixture](#run-the-jest-compatibility-test). |
+| ECMAScript | Jaxcore JS runs Test262 at the engine level. Its December 1, 2026 portable core run passed all 79,881 executions, with 6,314 files skipped and 4,957 excluded. Internationalization has a separate survey. See the [engine results and regression tests](https://github.com/jaxcore/jaxcore-js/blob/main/compatibility/STATUS.md). |
+| DOM | [JXDOM](https://github.com/jaxcore/jaxcore-browse/blob/HEAD/native/jxdom/README.md) tests exercise JXQuickDraw, the host that provides a document and rendering. The fixtures include the DOM Level 1 HTML suite from the upstream jsdom project. Standalone jxnode supplies a command-line JavaScript host. See the [DOM test setup](https://github.com/jaxcore/jaxcore-js/blob/main/compatibility/README.md#jsdom-dom-level-1). |
+
+## Node runtime comparison
+
+| Project | JavaScript engine | How it compares to jxnode |
+| --- | --- | --- |
+| **[Bun](https://github.com/oven-sh/bun)** | JavaScriptCore, Safari’s engine | Implements Node.js built-ins, npm package loading, and Node-API for native `.node` addons. That combination is the closest match to jxnode’s approach. [Runtime](https://bun.com/docs/runtime) · [Node compatibility](https://bun.com/docs/runtime/nodejs-compat) · [Node-API](https://bun.com/docs/runtime/node-api) |
+| **[qbun](https://github.com/stencil-hq/dquickts)** | QuickJS (dquickts fork) | Uses libuv for its event loop and implements Node-style child processes and worker threads. Each worker has its own QuickJS runtime and libuv loop. [Child processes](https://github.com/stencil-hq/dquickts/blob/6a051e88d97c0c9fdeb8c204b97d14d641ccf557/node/lib/node/child_process.ts) · [Worker threads](https://github.com/stencil-hq/dquickts/blob/6a051e88d97c0c9fdeb8c204b97d14d641ccf557/node/lib/node/worker_threads.ts) |
+| **[AWS LLRT](https://github.com/awslabs/llrt)** | QuickJS | A lightweight runtime written in Rust for serverless workloads. It implements a subset of Node.js APIs and publishes a compatibility matrix. [LLRT](https://github.com/awslabs/llrt#compatibility-matrix) |
+| **[txiki.js](https://github.com/saghul/txiki.js)** | QuickJS-ng | Pairs QuickJS-ng with libuv. Its public API focuses on Web Platform standards and its own `tjs:` modules. [txiki.js](https://github.com/saghul/txiki.js) |
+| **[GraalVM Node.js](https://github.com/oracle/graaljs)** | GraalJS | Adapts the Node.js codebase to run on GraalJS. GraalVM offers JVM-based and Native Image distributions. [GraalVM Node.js](https://www.graalvm.org/jdk24/reference-manual/js/NodeJS/index.html) |
+| **[Node-ChakraCore](https://github.com/nodejs/node-chakracore)** and **[SpiderNode](https://github.com/mozilla/spidernode)** | ChakraCore and SpiderMonkey | Archived projects that adapted Node.js by implementing parts of V8’s C++ API on another engine. [Node-ChakraCore](https://github.com/nodejs/node-chakracore) · [SpiderNode](https://github.com/mozilla/spidernode) |
+
+To install the CLI once and run the bundled scripts with `jxnode file.mjs`, follow the [step-by-step guide to all five Node.js homepage examples](examples/nodejs-homepage/README.md).
 
 ## Build and run on macOS
 
-From this checkout, with `../jaxcore-js` present:
+From this checkout, with Jaxcore JS checked out at `../jaxcore-js`. These are the only Jaxcore repositories needed for the default build:
 
 ```sh
 cmake -S . -B build-command -DCMAKE_BUILD_TYPE=Release
 cmake --build build-command --parallel
 ctest --test-dir build-command --output-on-failure
 node -e "console.log(require('./build-command/addons/hello.node').hello())"
-./build-command/quickjs-napi -e "console.log(require('./build-command/addons/hello.node').hello())"
+./build-command/jxnode -e "console.log(require('./build-command/addons/hello.node').hello())"
 ```
 
-Both commands print `world` using the same compiled addon. Set `QJSNAPI_QUICKJS_DIR` to use a different Jaxcore JS checkout. CMake downloads libuv v1.51.0 unless `FETCHCONTENT_SOURCE_DIR_LIBUV` points to a local copy. The reference tests target Node.js 22.23.4. If another Node version is on PATH, pass `-DQJSNAPI_NODE=/absolute/path/to/node` when configuring. The upstream documentation below describes the original QuickJS build and its test baseline.
+Both commands print `world` using the same compiled addon. Set `QJSNAPI_QUICKJS_DIR` to use a different Jaxcore JS checkout. CMake downloads libuv v1.51.0 unless `FETCHCONTENT_SOURCE_DIR_LIBUV` points to a local copy. The reference tests target Node.js 22.23.4. If another Node version is on PATH, pass `-DQJSNAPI_NODE=/absolute/path/to/node` when configuring.
+
+## Adding Node.js built-ins
+
+quickjs-napi supplies the ABI for compiled Node-API addons. jxnode supplies the JavaScript built-ins those addons and npm packages can import. The host registers built-ins in [`host/bootstrap.js`](host/bootstrap.js) and calls into [`host/main.c`](host/main.c) for operations that need native code.
+
+Start by reproducing the package failure and identifying the APIs it uses. Implement that subset, compare it against Node.js 22, and test both the import and the behavior before rerunning the original command. For example, `node:dns` uses libuv for hostname lookup, while `node:zlib` uses native zlib for the one-shot `gzip()` API Vite calls for build-size reporting. [Supported built-ins](doc/host.md#builtin-modules) · [Repository skill](.agents/skills/jxnode-add-builtin/SKILL.md)
+
+## Use Jaxcore File on desktop
+
+With `jaxcore-libraries` beside this checkout, enable the desktop file API and grant a script a directory:
+
+```sh
+cmake -S . -B build-command -DJXNODE_JAXCORE_FILE=ON
+cmake --build build-command --target jxnode
+mkdir -p app-data
+./build-command/jxnode --jaxcore-file-root "$(cd app-data && pwd -P)" -e "jaxcore.file.writeText('hello.txt', 'Hello from Jaxcore')"
+```
+
+Use `JXNODE_COMPONENTS_DIR` to select a different Jaxcore Libraries checkout. The build embeds its JavaScript facade and uses the direct QuickJS binding from Jaxcore Libraries. Scripts can use the same promise-based `jaxcore.file` API as desktop interfaces. Each CLI run requires an explicit root to expose the API. The root scopes file operations made through this API only. Run trusted scripts in the CLI, which also supports loading native addons.
+
+An embedding application can link the enabled library, include `jxnode-file.h`, and call `jxnode_install_host_file(ctx, host, jaxcore, root)` with its own namespace and an existing application data directory before running scripts. A negative result leaves a JavaScript exception pending. The original `jxnode_install_file` entry point remains available to embedders that supply a plain QuickJS context.
 
 ## Run the Jest compatibility test
 
@@ -24,97 +70,20 @@ Build the host as above. From the repository root:
 
 ```sh
 cd test/compat/jest
-npm ci --ignore-scripts
+npm ci --install-links --ignore-scripts
 python3 verify.py
 ```
 
-npm installs the locked dependencies. The verifier starts the published Jest 30.4.2 CLI directly under Jaxcore JS with an empty executable search path. It checks exit 0 for a passing asynchronous assertion, then exit 1 and the source location for an intentional assertion failure. To see the full Jest report directly from the fixture directory:
+npm installs the locked dependencies. The verifier checks the desktop preload’s stream pipeline, CommonJS named imports, and URL and file APIs before starting the published Jest 30.4.2 CLI directly under Jaxcore JS with an empty executable search path. It checks exit 0 for a passing asynchronous assertion, then exit 1 and the source location for an intentional assertion failure. To see the full Jest report directly from the fixture directory:
 
 ```sh
-../../../build-command/quickjs-napi -r jxnode-node-compat node_modules/jest/bin/jest.js --runInBand --no-cache
+../../../build-command/jxnode -r jxnode-node-compat node_modules/jest/bin/jest.js --runInBand --no-cache
 ```
 
 The preload supplies desktop Node APIs used by Jest, including streams and hashing. Jest uses its native resolver addon, discovers the fixture, and evaluates the CommonJS test in a separate QuickJS realm. The verified configuration uses the Node test environment, serial execution, plain JavaScript, and a separate cache directory for QuickJS serialization. Async local storage in this prototype supports a single outstanding scope per instance. Parallel workers, overlapping async contexts, ESM suites, source transforms, and coverage are outside the verified configuration.
 
-## Upstream status
+## Reproduce the Vite and Vue checks
 
-Milestone **M6** in progress (real-world conformance). Done: M1 values,
-strings, objects, properties, functions, classes, errors; M2 references,
-externals, wrapping, finalizers, type tags, instance data, `napi_run_script`;
-M3 ArrayBuffer, TypedArray, DataView, BigInt, Date, Promise; M4 the
-synchronous `node_api.h` (Buffer, async context, `napi_make_callback`,
-callback scopes, `napi_fatal_exception`); M5 the libuv event loop (async
-work, thread-safe functions, async cleanup hooks,
-`napi_get_uv_event_loop`). See `PIANO-IMPLEMENTAZIONE.md` in the project for
-the plan.
+The macOS Vite 8 production-build experiment uncovered gaps in WebAssembly, event handling, and filesystem compatibility. [WebAssembly and Vite in jxnode](doc/wasm-and-vite.md)
 
-- All **155 Node-API functions** (version 10) are implemented.
-- They pass 30 tests of the Node.js `js-native-api` suite, 19 of its
-  `node-api` suite, and 78 of the 83 test modules of the **node-addon-api
-  8.9.2** suite in its four binding variants (the others need
-  `worker_threads`, `npm` or test the npm package itself).
-- Behaviour follows **Node.js 22.23.4**; the few differences are listed in
-  [compatibility.md](doc/compatibility.md). `NAPI_EXPERIMENTAL` APIs are not
-  provided.
-
-## Documentation
-
-| Document | Contents |
-|---|---|
-| [Architecture](doc/architecture.md) | goals, components, host and env, handle-scope arena, function calls, error model, object lifetime on a reference-counting engine, event loop, addon loading, teardown, design decisions; with diagrams |
-| [Embedding API](doc/embedding.md) | `qjsnapi.h`: embedding the library in a QuickJS application, every `qjsnapi_*` function, embedder responsibilities, symbol export |
-| [Node-API reference](doc/node-api/README.md) | conventions (statuses, pending exceptions, threads), writing an addon, and an index of all 155 functions |
-| ↳ [Environment](doc/node-api/environment.md) | last error, versions, module file name, cleanup hooks, `napi_fatal_error`, legacy registration |
-| ↳ [Values](doc/node-api/values.md) | singletons, numbers, booleans, `typeof`, coercion, arrays, strict equality |
-| ↳ [Strings](doc/node-api/strings.md) | latin1 / UTF-8 / UTF-16 strings, external strings, property keys, symbols |
-| ↳ [Objects](doc/node-api/objects.md) | properties by key, name and index, `napi_define_properties`, key enumeration, prototype, freeze/seal, `instanceof` |
-| ↳ [Functions](doc/node-api/functions.md) | native functions, `napi_get_cb_info`, calls, `new.target`, classes, `napi_run_script` |
-| ↳ [Errors](doc/node-api/errors.md) | error objects, throwing, pending exceptions |
-| ↳ [Handle scopes](doc/node-api/scopes.md) | handle and escapable scopes |
-| ↳ [Lifetime](doc/node-api/lifetime.md) | references, wrapping, finalizers, externals, type tags, instance data, external memory |
-| ↳ [Binary data](doc/node-api/binary-data.md) | ArrayBuffer, TypedArray, DataView, BigInt, Date, Promise |
-| ↳ [Node.js-specific](doc/node-api/node-specific.md) | Buffer, async context, `napi_make_callback`, callback scopes, `napi_fatal_exception` |
-| ↳ [Asynchronous APIs](doc/node-api/async.md) | async work, thread-safe functions, `napi_get_uv_event_loop` |
-| [The executable](doc/host.md) | command line, `NODE_OPTIONS`, CommonJS modules, globals, builtin modules, `child_process`, event loop, exit |
-| [Building](doc/building.md) | prerequisites, presets, options, Windows (zig, MSYS2), build outputs, installing, release packages, CI |
-| [Testing](doc/testing.md) | test suites, Node.js parity, sanitizers, tools, development workflows |
-| [Compatibility](doc/compatibility.md) | every known difference from Node.js 22 |
-
-Test-suite specific notes: [test/node/README.md](test/node/README.md)
-(Node.js conformance tests) and
-[test/node-addon-api/harness/README.md](test/node-addon-api/harness/README.md)
-(node-addon-api suite).
-
-## Repository layout
-
-| Path | |
-|---|---|
-| `include/` | Node-API headers (v10), QuickJS headers, `qjsnapi.h` |
-| `src/env.c` | host and env lifecycle, last error, cleanup hooks |
-| `src/lifetime.c` | references, externals, wrap, finalizers and their queue, type tags, instance data |
-| `src/scope.c` | handle-scope arena (`napi_value` = pointer to an owned `JSValue` slot) |
-| `src/function.c` | functions with `new.target` support (class with a `call` hook), calls, `napi_define_class`, `napi_run_script` |
-| `src/value.c` | primitives, numbers, coercion, arrays, strict equality |
-| `src/string.c` | strings (latin1/UTF-8/UTF-16, lossless through WTF-8/CESU-8), property keys, symbols |
-| `src/object.c` | properties, `napi_define_properties`, property names, prototype, freeze/seal, `instanceof` |
-| `src/error.c` | errors and exceptions |
-| `src/builtins.c` | ArrayBuffer, TypedArray, DataView, BigInt, Date, Promise/deferred |
-| `src/buffer.c`, `src/buffer.js` | Buffer APIs and the minimal Buffer class (embedded at build time) |
-| `src/node_api.c` | async context, `napi_make_callback`, callback scopes, `napi_fatal_exception`, the frame of loop-originated callbacks |
-| `src/loop.c` | libuv loop ownership, finalizer check/idle handles, drain and close at teardown, `napi_get_uv_event_loop` |
-| `src/async.c` | `napi_async_work` on the libuv thread pool |
-| `src/tsfn.c` | thread-safe functions |
-| `src/loader.c` | `.node` loading: `napi_register_module_v1`, API version, legacy `napi_module_register` |
-| `src/stubs_generated.c` | generated by `tools/gen_stubs.py`, do not edit (empty now: every function is implemented) |
-| `host/main.c`, `host/bootstrap.js` | the `quickjs-napi` executable: options, event loop, CommonJS loader, `process` and builtin modules (`bootstrap.js` embedded at build time by `cmake/embed.cmake`) |
-| `host/spawn.c` | child processes (`spawnSync` on a private loop, `spawn` on the main one) |
-| `test/addons`, `test/js` | our test addons; the JS tests also run under Node.js as reference |
-| `test/node` | Node.js conformance tests (vendored) |
-| `test/node-addon-api` | node-addon-api headers and test suite (vendored by `tools/sync_node_addon_api.py`); `harness/` is ours |
-| `test/unit` | C embedding test (teardown order, scopes, error state, finalizer queue) |
-| `test/package` | checks an installed / released package (`smoke.sh`, used by the release workflow) |
-| `test/lsan.supp` | LeakSanitizer suppressions for leaks the Node.js and node-addon-api tests make by design |
-| `cmake/node_addon_api_tests.cmake` | builds the 8 node-addon-api test bindings, one CTest per test module |
-| `cmake/expect_abort.cmake` | runs a Node.js test that must abort (`napi_fatal_error`) and checks its output |
-| `tools/` | stub generation, export check, test vendoring ([testing.md](doc/testing.md#tools)) |
-| `doc/` | this documentation |
+The compatibility runner invokes Vite, Vitest, and the one-worker upstream Vue reactivity suite with the same desktop preload used by the Jest fixture. It also accepts a reference Node.js executable for comparison. These checks run on demand against separately installed checkouts. [Setup and commands](test/compat/tooling.md)

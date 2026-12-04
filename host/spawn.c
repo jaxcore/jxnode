@@ -7,7 +7,7 @@
  *     Runs the child on a private libuv loop until it exits and its pipes
  *     are drained. options: { env: ["K=V", ...] | undefined (inherit),
  *     cwd, stdio: ["pipe"|"inherit"|"ignore" x3], input: ArrayBuffer,
- *     timeout (ms, 0 = none), killSignal (name) }. stdout / stderr are
+ *     timeout (ms, 0 = none), killSignal (name), maxBuffer (bytes) }. stdout / stderr are
  *     ArrayBuffers for "pipe", null otherwise. `error` is the libuv error
  *     name (e.g. "ENOENT") when the child could not be started, or
  *     "ETIMEDOUT" when the timeout killed it; status is then null.
@@ -128,6 +128,7 @@ typedef struct {
   char **args; /* NULL-terminated, args[0] = file */
   char **env;  /* NULL-terminated, or NULL to inherit */
   char *cwd;
+  bool windows_verbatim;
   int stdio[3]; /* 0 ignore, 1 inherit, 2 pipe */
 } spawn_spec;
 
@@ -221,6 +222,10 @@ static int spec_init(JSContext *ctx, spawn_spec *s, JSValueConst file,
     JS_FreeValue(ctx, m);
   }
   JS_FreeValue(ctx, stdio);
+  JSValue verbatim = JS_GetPropertyStr(ctx, options, "windowsVerbatimArguments");
+  if (JS_IsException(verbatim)) return -1;
+  s->windows_verbatim = JS_ToBool(ctx, verbatim);
+  JS_FreeValue(ctx, verbatim);
   return 0;
 }
 
@@ -233,6 +238,7 @@ static void spec_options(const spawn_spec *s, uv_process_options_t *o,
   o->env = s->env;
   o->cwd = s->cwd;
   o->flags = UV_PROCESS_WINDOWS_HIDE;
+  if (s->windows_verbatim) o->flags |= UV_PROCESS_WINDOWS_VERBATIM_ARGUMENTS;
   o->stdio = io;
   o->stdio_count = 3;
   for (int i = 0; i < 3; i++) {
@@ -271,7 +277,8 @@ typedef struct {
   uv_timer_t timer;
   uv_write_t write_req;
   byte_buf out[3]; /* [1] stdout, [2] stderr */
-  bool exited, timed_out, oom;
+  size_t max_buffer, buffered;
+  bool exited, timed_out, oom, overflow;
   int64_t status;
   int term_signal;
   int kill_signal;
@@ -280,8 +287,16 @@ typedef struct {
 static void sync_read_cb(uv_stream_t *s, ssize_t n, const uv_buf_t *buf) {
   sync_child *c = (sync_child *)s->data;
   int idx = s == (uv_stream_t *)&c->pipes[1] ? 1 : 2;
-  if (n > 0 && buf_append(&c->out[idx], buf->base, (size_t)n) < 0)
-    c->oom = true;
+  if (n > 0 && !c->overflow) {
+    size_t remaining = c->max_buffer - c->buffered;
+    size_t bytes = (size_t)n < remaining ? (size_t)n : remaining;
+    if (buf_append(&c->out[idx], buf->base, bytes) < 0) c->oom = true;
+    c->buffered += bytes;
+    if (bytes < (size_t)n) {
+      c->overflow = true;
+      if (!c->exited) uv_process_kill(&c->proc, c->kill_signal);
+    }
+  }
   free(buf->base);
   if (n < 0) uv_close((uv_handle_t *)s, NULL); /* EOF or error */
 }
@@ -339,6 +354,14 @@ static JSValue native_spawn_sync(JSContext *ctx, JSValueConst this_val,
   JSValue tv = JS_GetPropertyStr(ctx, options, "timeout");
   if (!JS_IsUndefined(tv)) JS_ToInt64(ctx, &timeout, tv);
   JS_FreeValue(ctx, tv);
+  size_t max_buffer = SIZE_MAX;
+  JSValue mb = JS_GetPropertyStr(ctx, options, "maxBuffer");
+  if (!JS_IsUndefined(mb)) {
+    double limit;
+    if (JS_ToFloat64(ctx, &limit, mb) == 0 && limit >= 0 && limit < (double)SIZE_MAX)
+      max_buffer = (size_t)limit;
+  }
+  JS_FreeValue(ctx, mb);
   JSValue ks = JS_GetPropertyStr(ctx, options, "killSignal");
   int kill_signal = signal_number(ctx, ks, SIGTERM);
   JS_FreeValue(ctx, ks);
@@ -363,6 +386,7 @@ static JSValue native_spawn_sync(JSContext *ctx, JSValueConst this_val,
     return JS_ThrowOutOfMemory(ctx);
   }
   c->kill_signal = kill_signal < 0 ? SIGTERM : kill_signal;
+  c->max_buffer = max_buffer;
   bool stdin_pipe = spec.stdio[0] == 2 && input_data != NULL;
   for (int i = 0; i < 3; i++) {
     uv_pipe_init(&loop, &c->pipes[i], 0);
@@ -413,6 +437,7 @@ static JSValue native_spawn_sync(JSContext *ctx, JSValueConst this_val,
                                            : JS_NULL);
     JS_SetPropertyStr(ctx, result, "error",
                       c->timed_out ? JS_NewString(ctx, "ETIMEDOUT")
+                      : c->overflow ? JS_NewString(ctx, "ENOBUFS")
                       : c->oom     ? JS_NewString(ctx, "ENOMEM")
                                    : JS_NULL);
   }

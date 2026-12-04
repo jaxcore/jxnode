@@ -1,0 +1,9 @@
+{
+  "name": "jxnode-vite8-baseline",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "es-module-lexer": "2.3.2",
+    "vite": "8.3.8"
+  }
+}

@@ -1,6 +1,6 @@
 # Testing
 
-quickjs-napi is tested against the behaviour of Node.js itself: most tests
+jxnode is tested against the behaviour of Node.js itself: most tests
 are Node.js's own Node-API tests and the node-addon-api test suite, and our
 own JavaScript tests also run under Node.js as a reference. CTest runs about
 170 tests per configuration.

@@ -27,10 +27,16 @@ configure time.
 | Network access at configure time | libuv v1.51.0 is fetched with `FetchContent`. Offline: `-DFETCHCONTENT_SOURCE_DIR_LIBUV=<libuv checkout>` |
 | Node.js 22 (optional) | runs the `node_parity_*` tests, which execute the JS tests under Node.js as a reference |
 | Python 3 (optional) | `tools/*.py` (stub generation check, export check, test vendoring) |
+| zlib development files (optional) | CMake links zlib into the `jxnode` executable when it finds a library for the target. The shared Node-API library has no zlib dependency. |
+| libcurl development files (optional) | CMake links the target’s libcurl into the `jxnode` executable for the HTTP client. |
 
 `include/quickjs.h` and `include/quickjs-libc.h` must be **identical** to the
 ones in `quickjs-build`: configuration fails otherwise, because a different
 header means a different `JSValue` ABI.
+
+### macOS WebAssembly
+
+Place the `jxwasm` checkout alongside `jxnode` and `jaxcore-js` to enable WASM by default on macOS. To select another checkout, configure with `-DJXNODE_WASM=ON -DJXNODE_WASM_DIR=/path/to/jxwasm`. The build needs the macOS C++ and Objective-C++ toolchain. CMake installs the signed `jxwasm-helper` next to `jxnode`; keep both executables together when relocating them. Use `-DJXNODE_WASM=OFF` for a host without the bridge.
 
 ## Presets
 
@@ -78,7 +84,7 @@ assertions.
 | `QJSNAPI_BUILD_TESTS` | `ON` | test addons and the CTest suite |
 | `QJSNAPI_NODE_ADDON_API_TESTS` | `ON` | the node-addon-api suite (8 C++ bindings, about 2 minutes of build) |
 | `QJSNAPI_BUILD_SHARED` | `ON` | also build the shared library (QuickJS and libuv inside); turns on position-independent code for everything |
-| `QJSNAPI_INSTALL_HOST` | `ON` | install the `quickjs-napi` executable |
+| `QJSNAPI_INSTALL_HOST` | `ON` | install the `jxnode` executable |
 | `QJSNAPI_QUICKJS_BUILD_REF` | empty | the quickjs-build tag recorded in `BUILDINFO.txt` (set by the release workflow) |
 
 ## Windows
@@ -114,7 +120,7 @@ use the generic commands above.
 ### Addons built with MSVC
 
 Addons compiled with MSVC by node-gyp still load in the MinGW-built
-`quickjs-napi.exe`: Node-API is a plain C ABI, and node-gyp's delay-load hook
+`jxnode.exe`: Node-API is a plain C ABI, and node-gyp's delay-load hook
 resolves the `napi_*` imports from the running executable.
 
 ## What the build produces
@@ -123,7 +129,7 @@ resolves the `napi_*` imports from the running executable.
 |---|---|
 | `qjsnapi` | static library: the Node-API implementation and `qjsnapi.h` |
 | `qjsnapi_shared` | shared library `libqjsnapi.so` / `libqjsnapi.dylib` / `qjsnapi.dll`: the same sources plus all of QuickJS and libuv ([embedding.md](embedding.md#from-a-release-package)) |
-| `quickjs-napi` | the executable ([host.md](host.md)); exports every `napi_*` and `uv_*` symbol |
+| `jxnode` | the executable ([host.md](host.md)); exports every `napi_*` and `uv_*` symbol |
 | `test_embed` | the C embedding test |
 | test addons | `test/addons`, the Node.js conformance addons, the 8 node-addon-api bindings |
 
@@ -151,9 +157,9 @@ cmake --install build
 
 | Path | Content |
 |---|---|
-| `bin/` | `quickjs-napi`; `qjsnapi.dll` on Windows |
+| `bin/` | `jxnode`; `qjsnapi.dll` on Windows |
 | `include/` | `node_api.h`, `node_api_types.h`, `js_native_api.h`, `js_native_api_types.h`, `qjsnapi.h`, `quickjs.h`, `quickjs-libc.h`, `uv.h`, `uv/*.h` |
-| `lib/` | `libqjsnapi.a`, `libqjs.a`, `libuv.a` (three separate archives); `libqjsnapi.so` / `.dylib`; on Windows the import libraries `libqjsnapi.dll.a` (the DLL) and `libquickjs-napi.dll.a` (the executable, for MinGW addons) |
+| `lib/` | `libqjsnapi.a`, `libqjs.a`, `libuv.a` (three separate archives); `libqjsnapi.so` / `.dylib`; on Windows the import libraries `libqjsnapi.dll.a` (the DLL) and `libjxnode.dll.a` (the executable, for MinGW addons) |
 | `lib/cmake/qjsnapi/` | `find_package(qjsnapi)`, targets in [embedding.md](embedding.md#from-a-release-package) |
 | `share/doc/quickjs-napi/` | `LICENSE`, `licenses/` (QuickJS, quickjs-build, libuv), `BUILDINFO.txt` (version, target, compiler, QuickJS and libuv versions) |
 
@@ -203,7 +209,7 @@ only (`find_package` reports `QJSNAPI_HAS_HOST` false), for embedders.
 
 **Not packaged:** WebAssembly (no `dlopen`, and libuv does not support WASI),
 builds with MSVC (QuickJS does not compile with it; MSVC addons still load in
-`quickjs-napi.exe`), Android and iOS.
+`jxnode.exe`), Android and iOS.
 
 To release: bump `VERSION` in `CMakeLists.txt`, merge, then publish a
 release whose tag is that version.

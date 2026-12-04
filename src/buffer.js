@@ -80,14 +80,14 @@
   }
 
   // WHATWG UTF-8 decoding: each maximal invalid subpart becomes U+FFFD.
-  function utf8Decode(b, start, end) {
+  function utf8Decode(b, start, end, state) {
     let s = '';
     let chunk = [];
     const flush = () => { s += String.fromCharCode.apply(null, chunk); chunk = []; };
     let i = start;
     while (i < end) {
       const c = b[i];
-      let cp = 0xfffd, n = 1;
+      let cp = -1, n = 1;
       if (c < 0x80) {
         cp = c;
       } else if (c >= 0xc2 && c <= 0xf4) {
@@ -105,7 +105,19 @@
           v = (v << 6) | (x & 63);
           lo = 0x80; hi = 0xbf;
         }
-        if (k > need) { cp = v; n = need + 1; } else { n = k; }
+        n = k;
+        if (k > need) cp = v;
+        else if (state?.stream && i + k === end) {
+          state.pending = b.slice(i, end);
+          break;
+        }
+      }
+      if (cp < 0) {
+        if (state?.fatal) {
+          throw Object.assign(new TypeError('The encoded data was not valid for encoding utf-8'),
+            { code: 'ERR_ENCODING_INVALID_ENCODED_DATA' });
+        }
+        cp = 0xfffd;
       }
       if (cp > 0xffff) {
         cp -= 0x10000;
@@ -452,5 +464,6 @@
     });
   }
 
+  Object.defineProperty(Buffer, Symbol.for('jxnode.internal.decodeUtf8'), {value: utf8Decode});
   return [Buffer, makeBuffer, kMaxLength];
 })

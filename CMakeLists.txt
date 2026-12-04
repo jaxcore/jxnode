@@ -105,6 +105,19 @@ endif()
 # ------------------------------------------------------------------------------
 # QuickJS
 # ------------------------------------------------------------------------------
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  set(JXNODE_WASM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../jxwasm" CACHE PATH "jxwasm source tree")
+  set(_wasm_available OFF)
+  if(EXISTS "${JXNODE_WASM_DIR}/CMakeLists.txt")
+    set(_wasm_available ON)
+  endif()
+  option(JXNODE_WASM "Enable WebAssembly using the macOS jxwasm helper" ${_wasm_available})
+  if(JXNODE_WASM)
+    enable_language(CXX)
+    enable_language(OBJC)
+    enable_language(OBJCXX)
+  endif()
+endif()
 if(EXISTS "${QJSNAPI_QUICKJS_DIR}/CMakeLists.txt")
   set(QJS_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
   set(QJS_BUILD_LIBC ON CACHE BOOL "" FORCE)
@@ -156,10 +169,11 @@ set(QJSNAPI_SOURCES
 # JavaScript sources embedded into the library and the host as C byte arrays.
 set(QJSNAPI_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 function(qjsnapi_embed input name)
+  get_filename_component(input "${input}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
   add_custom_command(
     OUTPUT "${QJSNAPI_GENERATED_DIR}/${name}.h"
     COMMAND
-      "${CMAKE_COMMAND}" -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${input}
+      "${CMAKE_COMMAND}" "-DINPUT=${input}"
       -DOUTPUT=${QJSNAPI_GENERATED_DIR}/${name}.h -DNAME=qn_${name} -P
       "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake"
     DEPENDS ${input} cmake/embed.cmake
@@ -168,9 +182,25 @@ function(qjsnapi_embed input name)
 endfunction()
 qjsnapi_embed(src/buffer.js buffer_js)
 qjsnapi_embed(host/bootstrap.js bootstrap_js)
+qjsnapi_embed(host/format.js format_js)
+qjsnapi_embed(host/vendor/noble-hashes.js hash_js)
+qjsnapi_embed(host/vendor/readable-stream.cjs stream_js)
 qjsnapi_embed(host/vendor/path.js path_js)
 qjsnapi_embed(host/platform.js platform_js)
 qjsnapi_embed(test/node/common/assert.js assert_js)
+
+option(JXNODE_JAXCORE_FILE "Include the scoped Jaxcore desktop file API" OFF)
+if(JXNODE_JAXCORE_FILE)
+  set(JXNODE_COMPONENTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../jaxcore-libraries"
+      CACHE PATH "Jaxcore Libraries source directory")
+  set(_jxfile "${JXNODE_COMPONENTS_DIR}/file")
+  qjsnapi_embed("${_jxfile}/src/file.js" jaxcore_file_js)
+  list(APPEND QJSNAPI_SOURCES src/jaxcore-file.c "${_jxfile}/native/file.c"
+       "${_jxfile}/native/quickjs.c"
+       "${QJSNAPI_GENERATED_DIR}/jaxcore_file_js.h")
+  set_source_files_properties(src/jaxcore-file.c PROPERTIES
+                              INCLUDE_DIRECTORIES "${_jxfile}/native")
+endif()
 
 add_library(qjsnapi STATIC ${QJSNAPI_SOURCES}
                            "${QJSNAPI_GENERATED_DIR}/buffer_js.h")
@@ -217,27 +247,75 @@ else()
 endif()
 set(CMAKE_C_LINK_LIBRARY_USING_QJSNAPI_WHOLE_ARCHIVE_SUPPORTED TRUE)
 
-add_executable(quickjs-napi host/main.c host/spawn.c
+add_executable(jxnode host/main.c host/spawn.c host/worker-experiment.c
                             "${QJSNAPI_GENERATED_DIR}/bootstrap_js.h"
+                            "${QJSNAPI_GENERATED_DIR}/format_js.h"
+                            "${QJSNAPI_GENERATED_DIR}/hash_js.h"
+                            "${QJSNAPI_GENERATED_DIR}/stream_js.h"
                             "${QJSNAPI_GENERATED_DIR}/path_js.h"
                             "${QJSNAPI_GENERATED_DIR}/platform_js.h"
                             "${QJSNAPI_GENERATED_DIR}/assert_js.h")
-target_include_directories(quickjs-napi PRIVATE "${QJSNAPI_GENERATED_DIR}")
-set_target_properties(quickjs-napi PROPERTIES C_STANDARD 17 ENABLE_EXPORTS ON)
+target_include_directories(jxnode PRIVATE "${QJSNAPI_GENERATED_DIR}")
+if(JXNODE_JAXCORE_FILE)
+  target_compile_definitions(jxnode PRIVATE JXNODE_JAXCORE_FILE=1)
+endif()
+set_target_properties(jxnode PROPERTIES C_STANDARD 17 ENABLE_EXPORTS ON)
 target_link_libraries(
-  quickjs-napi PRIVATE "$<LINK_LIBRARY:QJSNAPI_WHOLE_ARCHIVE,qjsnapi>")
+  jxnode PRIVATE "$<LINK_LIBRARY:QJSNAPI_WHOLE_ARCHIVE,qjsnapi>")
+if(JXNODE_WASM AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  set(CMAKE_CXX_LINK_LIBRARY_USING_QJSNAPI_WHOLE_ARCHIVE "${CMAKE_C_LINK_LIBRARY_USING_QJSNAPI_WHOLE_ARCHIVE}")
+  set(CMAKE_CXX_LINK_LIBRARY_USING_QJSNAPI_WHOLE_ARCHIVE_SUPPORTED TRUE)
+  set(CMAKE_OBJCXX_LINK_LIBRARY_USING_QJSNAPI_WHOLE_ARCHIVE "${CMAKE_C_LINK_LIBRARY_USING_QJSNAPI_WHOLE_ARCHIVE}")
+  set(CMAKE_OBJCXX_LINK_LIBRARY_USING_QJSNAPI_WHOLE_ARCHIVE_SUPPORTED TRUE)
+  set(QUICKJS_SOURCE "${QJSNAPI_QUICKJS_DIR}")
+  add_subdirectory("${JXNODE_WASM_DIR}" jxwasm)
+  jxwasm_add_helper(jxwasm-helper)
+  set(entitlements "${CMAKE_CURRENT_SOURCE_DIR}/host/wasm-entitlements.plist")
+  set_property(TARGET jxwasm-helper APPEND PROPERTY LINK_DEPENDS "${entitlements}")
+  add_custom_command(TARGET jxwasm-helper POST_BUILD
+    COMMAND /usr/bin/codesign --force --sign - --options runtime --entitlements "${entitlements}" "$<TARGET_FILE:jxwasm-helper>" VERBATIM)
+  add_dependencies(jxnode jxwasm-helper)
+  target_sources(jxnode PRIVATE host/wasm.cpp)
+  target_compile_definitions(jxnode PRIVATE JXNODE_WASM=1)
+  target_link_libraries(jxnode PRIVATE jxwasm)
+endif()
+option(QJSNAPI_INSTALL_HOST "Install the jxnode executable" ON)
+if(QJSNAPI_INSTALL_HOST)
+  find_package(ZLIB REQUIRED)
+else()
+  find_package(ZLIB QUIET)
+endif()
+if(ZLIB_FOUND)
+  target_compile_definitions(jxnode PRIVATE JXNODE_ZLIB=1)
+  target_link_libraries(jxnode PRIVATE ZLIB::ZLIB)
+endif()
+# Use the generated release sources so the CLI also works offline at runtime.
+# FETCHCONTENT_SOURCE_DIR_LLHTTP can point to an unpacked release for offline builds.
+FetchContent_Declare(llhttp
+  URL https://codeload.github.com/nodejs/llhttp/tar.gz/refs/tags/release/v9.4.3
+  URL_HASH SHA256=1eb813c7437b31a87496a1cd3ed79f00746720f5e7e29c79b42c02cb69f36c39
+  SOURCE_SUBDIR jxnode-no-subproject)
+FetchContent_MakeAvailable(llhttp)
+target_sources(jxnode PRIVATE host/http-server.c
+  "${llhttp_SOURCE_DIR}/src/api.c" "${llhttp_SOURCE_DIR}/src/http.c" "${llhttp_SOURCE_DIR}/src/llhttp.c")
+target_include_directories(jxnode PRIVATE "${llhttp_SOURCE_DIR}/include")
+find_package(CURL QUIET)
+if(CURL_FOUND)
+  target_compile_definitions(jxnode PRIVATE JXNODE_CURL=1)
+  target_link_libraries(jxnode PRIVATE CURL::libcurl)
+endif()
 # uv_a comes in through qjsnapi's link interface: whole archive as well.
-set_target_properties(quickjs-napi PROPERTIES LINK_LIBRARY_OVERRIDE_uv_a
+set_target_properties(jxnode PROPERTIES LINK_LIBRARY_OVERRIDE_uv_a
                                               QJSNAPI_WHOLE_ARCHIVE)
 if(WIN32 AND NOT MSVC)
   # static libgcc / libwinpthread, as for the quickjs-build tools
-  target_link_options(quickjs-napi PRIVATE -static)
+  target_link_options(jxnode PRIVATE -static)
 endif()
 # zig links musl executables statically by default, and a static musl
 # executable cannot dlopen(): it could not load any addon. -dynamic links
 # against the system's musl (/lib/ld-musl-<arch>.so.1, as on Alpine).
 if(DEFINED ZIG_TARGET AND ZIG_TARGET MATCHES "-musl")
-  target_link_options(quickjs-napi PRIVATE -dynamic)
+  target_link_options(jxnode PRIVATE -dynamic)
 endif()
 
 # ------------------------------------------------------------------------------
@@ -305,7 +383,7 @@ endif()
 # ------------------------------------------------------------------------------
 # Installation (the layout of the release packages, see doc/building.md)
 # ------------------------------------------------------------------------------
-#   bin/      quickjs-napi, qjsnapi.dll (Windows)
+#   bin/      jxnode, qjsnapi.dll (Windows)
 #   include/  the Node-API headers, qjsnapi.h, quickjs.h, quickjs-libc.h, uv.h
 #   lib/      libqjsnapi.a, libqjs.a, libuv.a: three archives, so that an
 #             embedder can link its own compatible QuickJS or libuv instead;
@@ -314,12 +392,18 @@ endif()
 #   share/doc/quickjs-napi/     licenses and BUILDINFO.txt
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-option(QJSNAPI_INSTALL_HOST "Install the quickjs-napi executable" ON)
 
 if(QJSNAPI_INSTALL_HOST)
-  # ARCHIVE: libquickjs-napi.dll.a on Windows, the import library that
+  if(TARGET jxwasm-helper)
+    install(TARGETS jxwasm-helper RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(FILES "${JXNODE_WASM_DIR}/LICENSE" DESTINATION ${CMAKE_INSTALL_DOCDIR}/licenses RENAME jxwasm.txt)
+  endif()
+  install(DIRECTORY examples/nodejs-homepage
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/jxnode/examples
+          FILES_MATCHING PATTERN "*.mjs" PATTERN "package.json" PATTERN "LICENSE")
+  # ARCHIVE: libjxnode.dll.a on Windows, the import library that
   # addons built with MinGW link against (the test addons do the same).
-  install(TARGETS quickjs-napi RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  install(TARGETS jxnode RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
                                ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
 install(TARGETS qjsnapi ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
@@ -353,6 +437,10 @@ set(_qjsnapi_licenses "${libuv_SOURCE_DIR}/LICENSE" libuv.txt
                       "${libuv_SOURCE_DIR}/LICENSE-extra" libuv-extra.txt)
 list(APPEND _qjsnapi_licenses "${QJSNAPI_QUICKJS_DIR}/LICENSE" Jaxcore-JS.txt
      "${QJSNAPI_QUICKJS_DIR}/LICENSE.unicode" Unicode.txt)
+if(JXNODE_JAXCORE_FILE)
+  install(FILES include/jxnode-file.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  list(APPEND _qjsnapi_licenses "${_jxfile}/LICENSE" Jaxcore-File.txt)
+endif()
 while(_qjsnapi_licenses)
   list(POP_FRONT _qjsnapi_licenses _src _name)
   install(FILES "${_src}" DESTINATION ${CMAKE_INSTALL_DOCDIR}/licenses
@@ -371,7 +459,7 @@ if(QJSNAPI_QUICKJS_BUILD_REF)
 endif()
 file(
   WRITE "${CMAKE_CURRENT_BINARY_DIR}/BUILDINFO.txt"
-  "quickjs-napi ${PROJECT_VERSION}\n"
+  "jxnode ${PROJECT_VERSION}\n"
   "Node-API:   10 (Node.js 22 behaviour)\n"
   "Target:     ${_qjsnapi_target}\n"
   "Compiler:   ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}\n"
@@ -403,14 +491,14 @@ set(QJSNAPI_PKG_SHARED ${QJSNAPI_BUILD_SHARED})
 if(WIN32)
   set(QJSNAPI_PKG_SHARED_FILE "${CMAKE_INSTALL_BINDIR}/qjsnapi.dll")
   set(QJSNAPI_PKG_SHARED_IMPLIB "${CMAKE_INSTALL_LIBDIR}/libqjsnapi.dll.a")
-  set(QJSNAPI_PKG_HOST_IMPLIB "${CMAKE_INSTALL_LIBDIR}/libquickjs-napi.dll.a")
+  set(QJSNAPI_PKG_HOST_IMPLIB "${CMAKE_INSTALL_LIBDIR}/libjxnode.dll.a")
 elseif(APPLE)
   set(QJSNAPI_PKG_SHARED_FILE "${CMAKE_INSTALL_LIBDIR}/libqjsnapi.dylib")
 else()
   set(QJSNAPI_PKG_SHARED_FILE "${CMAKE_INSTALL_LIBDIR}/libqjsnapi.so")
 endif()
 set(QJSNAPI_PKG_HOST_FILE
-    "${CMAKE_INSTALL_BINDIR}/quickjs-napi${CMAKE_EXECUTABLE_SUFFIX}")
+    "${CMAKE_INSTALL_BINDIR}/jxnode${CMAKE_EXECUTABLE_SUFFIX}")
 set(QJSNAPI_CMAKE_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/qjsnapi")
 configure_package_config_file(
   cmake/qjsnapiConfig.cmake.in
@@ -440,7 +528,7 @@ if(QJSNAPI_BUILD_TESTS)
   enable_language(CXX)
   enable_testing()
   set(QJSNAPI_ADDON_DIR "${CMAKE_CURRENT_BINARY_DIR}/addons")
-  add_custom_target(quickjs-napi-tests ALL)
+  add_custom_target(jxnode-tests ALL)
 
   # Test addons are built like node-gyp builds them: they include the
   # Node-API headers only and do NOT link against libqjsnapi.
@@ -458,11 +546,11 @@ if(QJSNAPI_BUILD_TESTS)
     target_compile_definitions(${name} PRIVATE BUILDING_NODE_EXTENSION
                                                NAPI_VERSION=10)
     if(WIN32)
-      target_link_libraries(${name} PRIVATE quickjs-napi)
+      target_link_libraries(${name} PRIVATE jxnode)
     elseif(APPLE)
       target_link_options(${name} PRIVATE -undefined dynamic_lookup)
     endif()
-    add_dependencies(quickjs-napi-tests ${name})
+    add_dependencies(jxnode-tests ${name})
   endfunction()
 
   qjsnapi_test_addon(hello test/addons/hello/hello.c)
@@ -480,7 +568,7 @@ if(QJSNAPI_BUILD_TESTS)
     VERBATIM)
 
   add_test(NAME js_hello
-           COMMAND quickjs-napi
+           COMMAND jxnode
                    "${CMAKE_CURRENT_SOURCE_DIR}/test/js/test_hello.js"
                    "${QJSNAPI_ADDON_DIR}")
 
@@ -522,15 +610,15 @@ if(QJSNAPI_BUILD_TESTS)
     # test_uv_loop calls its callback inside assert().
     target_compile_options(${_lib} PRIVATE -UNDEBUG)
     if(WIN32)
-      target_link_libraries(${_lib} PRIVATE quickjs-napi)
+      target_link_libraries(${_lib} PRIVATE jxnode)
     elseif(APPLE)
       target_link_options(${_lib} PRIVATE -undefined dynamic_lookup)
     endif()
-    add_dependencies(quickjs-napi-tests ${_lib})
+    add_dependencies(jxnode-tests ${_lib})
     foreach(_script ${T_SCRIPTS})
       configure_file("${_src}/${_script}" "${_bin}/${_script}" COPYONLY)
       add_test(NAME node/${suite}/${dir}/${_script}
-               COMMAND quickjs-napi
+               COMMAND jxnode
                        ${QJSNAPI_NODE_FLAGS_${suite}_${dir}_${_script}}
                        "${_bin}/${_script}"
                WORKING_DIRECTORY "${_bin}")
@@ -562,11 +650,11 @@ if(QJSNAPI_BUILD_TESTS)
     endif()
     if(T_ABORT)
       list(JOIN _args "|" _joined)
-      set(_cmd "${CMAKE_COMMAND}" "-DEXE=$<TARGET_FILE:quickjs-napi>"
+      set(_cmd "${CMAKE_COMMAND}" "-DEXE=$<TARGET_FILE:jxnode>"
                "-DARGS=${_joined}" -P
                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_abort.cmake")
     else()
-      set(_cmd quickjs-napi ${_args})
+      set(_cmd jxnode ${_args})
     endif()
     if(T_NAME)
       set(_name node/${suite}/${dir}/${T_NAME})
@@ -595,7 +683,7 @@ if(QJSNAPI_BUILD_TESTS)
     string(REPLACE "-" "_" _suite_id "${suite}")
     set(_name node/${suite}/${dir}/${target}.node)
     add_test(NAME ${_name}
-             COMMAND quickjs-napi
+             COMMAND jxnode
                      "${QJSNAPI_NODE_TESTS_BIN}/common/require-as-module.js"
                      "$<TARGET_FILE:node_${_suite_id}_${dir}_${target}>"
              WORKING_DIRECTORY "${_bin}")
@@ -610,21 +698,28 @@ if(QJSNAPI_BUILD_TESTS)
   endif()
 
   add_test(NAME js_values
-           COMMAND quickjs-napi
+           COMMAND jxnode
                    "${CMAKE_CURRENT_SOURCE_DIR}/test/js/test_values.js"
                    "${QJSNAPI_ADDON_DIR}")
   add_test(NAME js_binary
-           COMMAND quickjs-napi
+           COMMAND jxnode
                    "${CMAKE_CURRENT_SOURCE_DIR}/test/js/test_binary.js"
                    "${QJSNAPI_ADDON_DIR}")
   add_test(NAME js_node_api
-           COMMAND quickjs-napi
+           COMMAND jxnode
                    "${CMAKE_CURRENT_SOURCE_DIR}/test/js/test_node_api.js"
                    "${QJSNAPI_ADDON_DIR}")
   # Host features of the executable (child_process, -e, -r, NODE_OPTIONS).
   add_test(NAME js_host
-           COMMAND quickjs-napi "${CMAKE_CURRENT_SOURCE_DIR}/test/js/test_host.js")
+           COMMAND jxnode "${CMAKE_CURRENT_SOURCE_DIR}/test/js/test_host.js")
   set_tests_properties(js_host PROPERTIES PASS_REGULAR_EXPRESSION "^ok")
+  if(TARGET jxwasm-helper)
+    add_test(NAME js_wasm COMMAND jxnode "${CMAKE_CURRENT_SOURCE_DIR}/test/js/test_wasm.cjs")
+    set_tests_properties(js_wasm PROPERTIES PASS_REGULAR_EXPRESSION "wasm-ok" TIMEOUT 10)
+  endif()
+  add_test(NAME js_dns COMMAND jxnode
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/jaxcore/dns.mjs")
+  set_tests_properties(js_dns PROPERTIES PASS_REGULAR_EXPRESSION "dns-ok")
 
   add_executable(test_embed test/unit/test_embed.c)
   set_target_properties(test_embed PROPERTIES C_STANDARD 17)
@@ -653,13 +748,37 @@ if(QJSNAPI_BUILD_TESTS)
 
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_FOUND)
+    add_test(NAME js_worker_experiment COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/jaxcore/worker_experiment.py" $<TARGET_FILE:jxnode>)
+    add_test(NAME js_esm COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/jaxcore/esm.py" $<TARGET_FILE:jxnode>)
+    add_test(NAME js_file_hash COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/jaxcore/file_hash.py" $<TARGET_FILE:jxnode>)
+    add_test(NAME js_node_test COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/jaxcore/node_test.py" $<TARGET_FILE:jxnode>)
+    add_test(NAME js_http_server COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/jaxcore/http_server.py" $<TARGET_FILE:jxnode>)
+    if(CURL_FOUND)
+      add_test(NAME js_http COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/jaxcore/test_http.py" $<TARGET_FILE:jxnode>)
+    endif()
+    if(ZLIB_FOUND)
+      add_test(NAME js_stream_pipeline COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/jaxcore/stream_pipeline.py" $<TARGET_FILE:jxnode>)
+      add_test(NAME js_gzip COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/jaxcore/test_gzip.py" $<TARGET_FILE:jxnode>)
+    endif()
+    if(JXNODE_JAXCORE_FILE)
+      add_test(NAME jaxcore_file COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/jaxcore/file.py" $<TARGET_FILE:jxnode>)
+    endif()
     add_test(NAME stubs_up_to_date
              COMMAND Python3::Interpreter
                      "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_stubs.py" --check)
     add_test(NAME exports_complete
              COMMAND Python3::Interpreter
                      "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_exports.py"
-                     $<TARGET_FILE:quickjs-napi>)
+                     $<TARGET_FILE:jxnode>)
   endif()
 
   # Leaks the vendored Node.js tests make by design (see the file).

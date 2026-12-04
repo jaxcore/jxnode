@@ -50,21 +50,54 @@ function ownKeys(o) {
     Object.getOwnPropertySymbols(o).filter((s) => Object.prototype.propertyIsEnumerable.call(o, s)));
 }
 
-function isDeepStrictEqual(a, b, seen = new Map()) {
+function isDeepStrictEqual(a, b) {
+  return compare(a, b, new WeakMap());
+}
+
+function compare(a, b, activePairs) {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
   if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
   const tag = Object.prototype.toString.call(a);
   if (tag !== Object.prototype.toString.call(b)) return false;
-  if (seen.get(a) === b) return true;
-  seen.set(a, b);
+  let counterparts = activePairs.get(a);
+  if (!counterparts) activePairs.set(a, counterparts = new WeakSet());
+  if (counterparts.has(b)) return true;
+  counterparts.add(b);
+  try {
+    return compareContents(a, b, tag, (x, y) => compare(x, y, activePairs));
+  } finally {
+    counterparts.delete(b);
+  }
+}
 
+function matchUnordered(values, candidates, equal) {
+  const remaining = new Set(candidates);
+  for (const value of values) {
+    let matched = false;
+    for (const candidate of remaining) {
+      if (!equal(value, candidate)) continue;
+      remaining.delete(candidate);
+      matched = true;
+      break;
+    }
+    if (!matched) return false;
+  }
+  return true;
+}
+
+const isObject = value => typeof value === 'object' && value !== null;
+
+function compareContents(a, b, tag, equal) {
   if (a instanceof Date) {
-    if (!Object.is(a.getTime(), b.getTime())) return false;
+    if (a.getTime() !== b.getTime()) return false;
   } else if (a instanceof RegExp) {
     if (String(a) !== String(b) || a.lastIndex !== b.lastIndex) return false;
   } else if (a instanceof Error) {
     if (a.message !== b.message || a.name !== b.name) return false;
+    for (const key of ['cause', 'errors']) {
+      if (Object.hasOwn(a, key) !== Object.hasOwn(b, key) || !equal(a[key], b[key])) return false;
+    }
   } else if (a instanceof Number || a instanceof String || a instanceof Boolean ||
              a instanceof BigInt || a instanceof Symbol) {
     if (!Object.is(a.valueOf(), b.valueOf())) return false;
@@ -73,22 +106,28 @@ function isDeepStrictEqual(a, b, seen = new Map()) {
     const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
     const y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
     for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
-  } else if (a instanceof ArrayBuffer) {
-    if (!isDeepStrictEqual(new Uint8Array(a), new Uint8Array(b), seen)) return false;
+  } else if (a instanceof ArrayBuffer || tag === '[object SharedArrayBuffer]') {
+    if (!equal(new Uint8Array(a), new Uint8Array(b))) return false;
   } else if (a instanceof Map) {
     if (a.size !== b.size) return false;
-    for (const [k, v] of a) {
-      if (!b.has(k) || !isDeepStrictEqual(v, b.get(k), seen)) return false;
+    const objectEntries = [];
+    for (const [key, value] of a) {
+      if (isObject(key)) objectEntries.push([key, value]);
+      else if (!b.has(key) || !equal(value, b.get(key))) return false;
     }
+    if (objectEntries.length && !matchUnordered(objectEntries, [...b].filter(([key]) => isObject(key)),
+      ([key, value], [otherKey, otherValue]) =>
+      equal(key, otherKey) && equal(value, otherValue))) return false;
   } else if (a instanceof Set) {
     if (a.size !== b.size) return false;
-    for (const v of a) {
-      if (b.has(v)) continue;
-      if (typeof v !== 'object' || v === null) return false;
-      let found = false;
-      for (const w of b) if (isDeepStrictEqual(v, w, seen)) { found = true; break; }
-      if (!found) return false;
+    const objectValues = [];
+    for (const value of a) {
+      if (isObject(value)) objectValues.push(value);
+      else if (!b.has(value)) return false;
     }
+    if (objectValues.length && !matchUnordered(objectValues, [...b].filter(isObject), equal)) return false;
+  } else if (a instanceof WeakMap || a instanceof WeakSet) {
+    return false;
   }
   if (Array.isArray(a) && a.length !== b.length) return false;
 
@@ -97,7 +136,7 @@ function isDeepStrictEqual(a, b, seen = new Map()) {
   if (ka.length !== kb.length) return false;
   for (const k of ka) {
     if (!Object.prototype.propertyIsEnumerable.call(b, k)) return false;
-    if (!isDeepStrictEqual(a[k], b[k], seen)) return false;
+    if (!equal(a[k], b[k])) return false;
   }
   return true;
 }
@@ -233,5 +272,6 @@ Object.assign(assert, {
   ifError,
 });
 assert.strict = assert;
+Object.defineProperty(assert, Symbol.for('jxnode.internal.isDeepStrictEqual'), { value: isDeepStrictEqual });
 
 module.exports = assert;
