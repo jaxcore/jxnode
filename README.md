@@ -1,12 +1,12 @@
 # jxnode
 
-jxnode is a desktop JavaScript runtime with partial Node.js compatibility. The `jxnode` executable runs ES modules and CommonJS packages using QuickJS as an alternative to Node.js’s V8 engine. It uses [Jaxcore JS](https://github.com/jaxcore/jaxcore-js), a fork of QuickJS with extensions for integrating Jaxcore components. The runtime uses libuv for asynchronous I/O and loads native Node-API addons. On macOS it can also run WebAssembly and build a Vite application.
+jxnode is a desktop JavaScript runtime with partial Node.js compatibility. The `jxnode` executable runs ES modules and CommonJS packages using [QuickJS](https://github.com/bellard/quickjs) as an alternative to Node.js’s V8 engine. It uses [Jaxcore JS](https://github.com/jaxcore/jaxcore-js), a fork of [QuickJS-NG](https://github.com/quickjs-ng/quickjs) with extensions for integrating Jaxcore components. The runtime uses libuv for asynchronous I/O and loads native Node-API addons. On macOS it can also run WebAssembly and build a Vite application.
 
 jxnode is an experimental project. Its primary goal is to run entire JavaScript test suites on Jaxcore JS, including the Node.js tools and native addons those suites depend on. A second goal is to explore whether [Jaxcore Neutrino](https://github.com/jaxcore/jaxcore-neutrino) could use jxnode as an alternative to V8 or WebKit when packaging [Jaxcore Interface](https://github.com/jaxcore/jaxcore-interface) applications for the desktop.
 
 ## Run the five Node.js homepage examples
 
-Install the CLI once. All five unmodified scripts run with plain `jxnode`, without npm dependencies, a preload, or per-example setup. Run the commands from a writable copy of the bundled examples directory so the hash and gzip scripts can use the included `package.json`. [Step-by-step macOS installation and example guide](examples/nodejs-homepage/README.md)
+Install the CLI once. All five unmodified scripts run with plain `jxnode`, without npm dependencies, a preload, or per-example setup. Run the commands from a writable copy of the bundled examples directory so the hash and gzip scripts can use the included `package.json`.
 
 | Command | What to expect |
 | --- | --- |
@@ -17,6 +17,14 @@ Install the CLI once. All five unmodified scripts run with plain `jxnode`, witho
 | `jxnode threads.mjs` | Starts a worker on a separate OS thread and prints `Reply from Thread: U09NRSBEQVRB`. |
 
 The examples exercise specific APIs within the built-in modules. For example, the current worker supports a local ES module, string input, and one string reply delivered at worker exit. [Built-in module coverage](doc/host.md#builtin-modules) · [Worker support and planned extensions](doc/worker-threads.md)
+
+## Node.js built-in API coverage
+
+jxnode implements a subset of the Node.js APIs. On macOS, **24 of 58 public Node.js 22.23.4 built-in module names** provide working APIs in the plain CLI, and **34 are absent**. With the desktop preload, **36** provide working APIs, **2** are import-only stubs (`net` and `http2`), and **20** are absent.
+
+Each count is per module or public subpath. A module qualifies when at least one API works. For example, `tls.checkServerIdentity()` is implemented, while `tls.connect()` is a stub.
+
+[See Node API coverage](doc/node-api-coverage.md) for supported methods, desktop preload additions, and missing modules.
 
 ## npm package compatibility
 
@@ -122,3 +130,7 @@ Like qbun, jxnode pairs a QuickJS fork with libuv to run Node-style programs. It
 | **[Node-ChakraCore](https://github.com/nodejs/node-chakracore)** and **[SpiderNode](https://github.com/mozilla/spidernode)** | ChakraCore and SpiderMonkey | Archived projects that adapted Node.js by implementing parts of V8’s C++ API on another engine. [Node-ChakraCore](https://github.com/nodejs/node-chakracore) · [SpiderNode](https://github.com/mozilla/spidernode) |
 
 The runtime builds on quickjs-napi’s module loader, Node-API implementation, and embedding API. [Original quickjs-napi README](QUICKJS-NAPI-README.md) · [Upstream repository](https://github.com/napi-bindings/quickjs-napi)
+
+## License
+
+jxnode is licensed under the [Apache License, Version 2.0](LICENSE). Bundled third-party code retains its own license notices, including those for [readable-stream](host/vendor/readable-stream.LICENSE), [@noble/hashes](host/vendor/noble-hashes.LICENSE), and the [Node.js homepage examples](examples/nodejs-homepage/LICENSE).
