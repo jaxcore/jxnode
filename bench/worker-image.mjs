@@ -2,7 +2,7 @@
 // Prepare the input with: ffmpeg -i image.jpg -f rawvideo -pix_fmt gray gray8.raw
 import { Worker, isMainThread, workerData } from 'node:worker_threads';
 
-const headerBytes = 3 * Int32Array.BYTES_PER_ELEMENT; // width, height, next half
+const headerBytes = 4 * Int32Array.BYTES_PER_ELEMENT; // width, height, next stripe, worker count
 
 function sobel(buffer, firstRow, endRow) {
   const [width, height] = new Int32Array(buffer, 0, 2);
@@ -37,12 +37,13 @@ async function run() {
   const pixels = width * height;
   if (input.length !== pixels) throw Error('Expected one byte per pixel');
   const buffer = new SharedArrayBuffer(headerBytes + 2 * pixels);
-  const header = new Int32Array(buffer, 0, 3);
+  const header = new Int32Array(buffer, 0, 4);
   header.set([width, height, 0]);
   new Uint8Array(buffer, headerBytes, pixels).set(input);
   const output = new Uint8Array(buffer, headerBytes + pixels, pixels);
   const reference = new Uint8Array(pixels);
-  const times = {single: [], twoWorkers: []};
+  const modes = [[1, "single"], [2, "twoWorkers"], [4, "fourWorkers"], [8, "eightWorkers"]];
+  const times = Object.fromEntries(modes.map(([, name]) => [name, []]));
 
   function startWorker() {
     const worker = new Worker(import.meta.filename, {workerData: buffer});
@@ -52,17 +53,18 @@ async function run() {
     });
   }
 
-  for (let pair = -1; pair < 10; pair++) {
-    const order = pair % 2 === 0 ? ['twoWorkers', 'single'] : ['single', 'twoWorkers'];
-    for (const mode of order) {
-      output.fill(mode === 'single' ? 0xaa : 0x55);
-      header[2] = 0;
+  for (let round = -1; round < 10; round++) {
+    // Warm up in baseline-first order, then rotate the starting mode each round.
+    const offset = (round + 1) % modes.length;
+    for (const [count, name] of [...modes.slice(offset), ...modes.slice(0, offset)]) {
+      output.fill(count === 1 ? 0xaa : 0x55);
+      header.set([0, count], 2);
       const start = performance.now();
-      if (mode === 'single') sobel(buffer, 0, height);
-      else await Promise.all([startWorker(), startWorker()]);
+      if (count === 1) sobel(buffer, 0, height);
+      else await Promise.all(Array.from({length: count}, startWorker));
       const elapsed = performance.now() - start;
-      if (pair >= 0) times[mode].push(elapsed);
-      if (pair === -1 && mode === 'single') reference.set(output);
+      if (round >= 0) times[name].push(elapsed);
+      if (round === -1 && count === 1) reference.set(output);
       else {
         for (let i = 0; i < pixels; i++)
           if (output[i] !== reference[i]) throw Error('Pixel mismatch at ' + i);
@@ -74,8 +76,8 @@ async function run() {
 
 if (isMainThread) await run();
 else {
-  const header = new Int32Array(workerData, 0, 3);
-  const half = Atomics.add(header, 2, 1);
-  const middle = Math.floor(header[1] / 2);
-  sobel(workerData, half === 0 ? 0 : middle, half === 0 ? middle : header[1]);
+  const header = new Int32Array(workerData, 0, 4);
+  const stripe = Atomics.add(header, 2, 1);
+  const height = header[1], count = header[3];
+  sobel(workerData, Math.floor(stripe * height / count), Math.floor((stripe + 1) * height / count));
 }
