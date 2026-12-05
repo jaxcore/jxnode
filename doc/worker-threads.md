@@ -10,7 +10,9 @@ Expected output is `Reply from Thread: U09NRSBEQVRB`, followed by process exit 0
 
 ## What the experiment proves
 
-The parent reads the local ESM source and starts a dedicated OS thread with libuv. The thread checks its identity against the parent's, creates its own QuickJS runtime and context, and evaluates the same source with `isMainThread` set to false. The worker can read string `workerData` and post one string through `parentPort`. Each runtime owns its JS values. Only native copies of source and string data cross the boundary.
+The parent reads the local ESM source and starts a dedicated OS thread with libuv. The thread checks its identity against the parent's, creates its own QuickJS runtime and context, and evaluates the same source with `isMainThread` set to false. Pass a string or a fixed-length `SharedArrayBuffer` directly as `workerData`. For a buffer, each runtime gets its own JavaScript wrapper around the same bytes. Create a typed-array view in each runtime to use `Atomics`. Workers can post one string reply through `parentPort`. Growable buffers, typed-array views as input, and objects containing buffers are unsupported.
+
+Run `jxnode test/jaxcore/worker_shared_counter.mjs` to start two workers on one buffer. Each adds 100,000 to the same counter. After both exit, the parent reads its original view and prints `200000`.
 
 The worker drains its promise jobs, frees its runtime and wakes the parent loop through `uv_async_send()`. The parent joins the thread, delivers a posted message, reports an error if the worker failed, and emits `exit`. Delivery happens at completion. A worker that never finishes will keep the process alive. The worker has a minimal ESM environment and can import `node:worker_threads`; filesystem modules, timers, addons, parent-to-worker messaging, and termination are outside this experiment. [Implementation](../host/worker-experiment.c) · [Isolation and shutdown tests](../test/jaxcore/worker_experiment.py)
 

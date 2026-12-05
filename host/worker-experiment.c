@@ -1,7 +1,8 @@
-/* One-shot ESM worker experiment. Only native-owned string copies cross threads.
+/* One-shot ESM worker experiment. Runtime-local values stay on their owning thread.
  * The parent joins the worker before reading any result fields. */
 #include "worker-experiment.h"
 #include "buffer_js.h"
+#include "quickjs-libc.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,7 +18,10 @@ typedef struct {
   JSValue callback;
   char *path, *source;
   size_t source_length;
-  worker_string input, reply;
+  uint8_t *input;
+  size_t input_length;
+  JSValue input_owner; /* Parent-only reference keeps serialized SAB storage alive until join. */
+  worker_string reply;
   char *error;
   int failed;
 } experiment;
@@ -59,7 +63,7 @@ static int init_worker_module(JSContext *ctx, JSModuleDef *m) {
       JS_SetModuleExport(ctx, m, "isMainThread", JS_FALSE) < 0 ||
       JS_SetModuleExport(ctx, m, "Worker", JS_UNDEFINED) < 0)
     return -1;
-  JSValue data = JS_NewStringUTF16(ctx, w->input.chars, w->input.length);
+  JSValue data = JS_ReadObject(ctx, w->input, w->input_length, JS_READ_OBJ_SAB);
   return JS_IsException(data) ? -1 : JS_SetModuleExport(ctx, m, "workerData", data);
 }
 
@@ -119,9 +123,16 @@ static void run_worker(void *opaque) {
   if (uv_thread_equal(&here, &w->parent_thread)) {
     w->error = strdup("Worker ran on the parent thread");
     w->failed = 1;
-  } else if (!(rt = JS_NewRuntime()) || !(ctx = JS_NewContext(rt))) {
+  } else if (!(rt = JS_NewRuntime())) {
     w->failed = 1;
   } else {
+    /* Install the same shared-buffer allocator as the parent before creating JS values. */
+    js_std_init_handlers(rt);
+    ctx = JS_NewContext(rt);
+    if (!ctx) {
+      w->failed = 1;
+      goto cleanup;
+    }
     JS_SetContextOpaque(ctx, w);
     JSValue result = execute_module(ctx, w);
     if (JS_IsException(result)) {
@@ -140,8 +151,12 @@ static void run_worker(void *opaque) {
     }
     JS_FreeValue(ctx, result);
   }
+cleanup:
   if (ctx) JS_FreeContext(ctx);
-  if (rt) JS_FreeRuntime(rt);
+  if (rt) {
+    js_std_free_handlers(rt);
+    JS_FreeRuntime(rt);
+  }
   uv_async_send(&w->complete);
 }
 
@@ -149,7 +164,8 @@ static void release_worker(experiment *w) {
   JS_FreeValue(w->parent, w->callback);
   free(w->source);
   free(w->path);
-  free(w->input.chars);
+  js_free(w->parent, w->input);
+  JS_FreeValue(w->parent, w->input_owner);
   free(w->reply.chars);
   free(w->error);
   free(w);
@@ -186,12 +202,15 @@ static JSValue start_worker(JSContext *ctx, JSValueConst self, int argc, JSValue
   experiment *w = calloc(1, sizeof(*w));
   if (!w) return JS_ThrowOutOfMemory(ctx);
   w->parent = ctx;
+  w->input_owner = JS_DupValue(ctx, argv[2]);
   w->callback = JS_DupValue(ctx, argv[3]);
   w->parent_thread = uv_thread_self();
   size_t path_length;
   w->path = copy_utf8(ctx, argv[0], &path_length);
   w->source = copy_utf8(ctx, argv[1], &w->source_length);
-  if (!w->path || !w->source || copy_string(ctx, argv[2], &w->input) < 0) {
+  if (w->path && w->source)
+    w->input = JS_WriteObject(ctx, &w->input_length, argv[2], JS_WRITE_OBJ_SAB);
+  if (!w->input) {
     release_worker(w);
     return JS_EXCEPTION;
   }

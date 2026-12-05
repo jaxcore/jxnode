@@ -23,7 +23,7 @@ The reference is Node.js 22.23.4 on macOS. Its `module.builtinModules` list cont
 | `dns`, `dns/promises` | System hostname `lookup()` in callback and promise forms, address-family selection and default result ordering. Record queries such as `resolve4()` remain unimplemented. |
 | `tls` | Certificate hostname checks via `checkServerIdentity()`. The `connect()` entry point is a stub. |
 | `child_process` | `spawn()`, `spawnSync()`, `exec()`, `execFile()` and `execSync()`. An asynchronous child reads EOF on stdin. |
-| `worker_threads` | `Worker`, `isMainThread`, `workerData` and `parentPort`. One local ES module runs on a separate OS thread with string input and one string reply delivered at exit. [Worker scope](worker-threads.md) |
+| `worker_threads` | `Worker`, `isMainThread`, `workerData` and `parentPort`. One local ES module runs on a separate OS thread with string or fixed-length `SharedArrayBuffer` input and one string reply delivered at exit. [Worker scope](worker-threads.md) |
 | `events` | A basic `EventEmitter`. |
 | `timers`, `timers/promises` | Timeouts, intervals, immediates and their cancellation functions. The promise subpath provides `setTimeout()` and `setImmediate()`. |
 | `module` | `createRequire()`, `isBuiltin()` and `builtinModules`, alongside the CommonJS loader. |

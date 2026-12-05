@@ -1372,13 +1372,19 @@
     }
   }
   if (natives.startWorker) {
+    // The intrinsic getter checks the internal slot, including for subclasses.
+    const isGrowable = typeof SharedArrayBuffer === 'function'
+      && Function.call.bind(Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'growable').get);
     class Worker extends Emitter {
       constructor(filename, options = {}) {
         super();
         if (typeof filename !== 'string' || !isAbsolute(filename) || !filename.endsWith('.mjs'))
           throw TypeError('Experimental Worker requires an absolute .mjs path');
-        if (typeof options.workerData !== 'string' || Object.keys(options).some(k => k !== 'workerData'))
-          throw TypeError('Experimental Worker requires a string workerData option');
+        const data = options.workerData;
+        if (Object.keys(options).some(k => k !== 'workerData'))
+          throw TypeError('Experimental Worker supports only the workerData option');
+        if (typeof data !== 'string' && (!isGrowable || isGrowable(data)))
+          throw TypeError('Expected a string or fixed-length SharedArrayBuffer for workerData');
         const complete = (error, reply) => {
           if (reply !== undefined) this.emit('message', reply);
           if (error !== null) this.emit('error', new Error(error));
@@ -1387,7 +1393,7 @@
         let source;
         try { source = natives.readFile(filename); }
         catch (error) { process.nextTick(complete, String(error)); return; }
-        natives.startWorker(filename, source, options.workerData, complete);
+        natives.startWorker(filename, source, data, complete);
       }
     }
     Module.registerBuiltin('worker_threads', {Worker, isMainThread: true, parentPort: null, workerData: null});

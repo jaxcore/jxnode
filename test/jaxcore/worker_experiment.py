@@ -17,6 +17,7 @@ def run(entry):
 
 
 assert run(root / 'examples/nodejs-homepage/threads.mjs') == 'Reply from Thread: U09NRSBEQVRB'
+assert run(root / 'test/jaxcore/worker_shared_counter.mjs') == '200000'
 with tempfile.TemporaryDirectory() as tmp:
     entry = Path(tmp) / 'isolated worker.mjs'
     entry.write_text(r"""
@@ -32,6 +33,16 @@ if (isMainThread) {
       worker.on('exit', code => resolve([...events, code]));
     });
   }
+  for (const input of [new ArrayBuffer(4), new Int32Array(1), {}, null,
+                       Object.create(SharedArrayBuffer.prototype),
+                       new SharedArrayBuffer(0, {maxByteLength: 4})]) {
+    try { new Worker(import.meta.filename, {workerData: input}); }
+    catch (error) { if (error instanceof TypeError) continue; throw error; }
+    throw Error('Unsupported workerData was accepted');
+  }
+  const empty = await start(new SharedArrayBuffer(0));
+  if (empty.length !== 2 || empty[0] !== 'empty' || empty[1] !== 0)
+    throw Error('Empty shared buffer failed');
   const values = ['', 'nul\0byte', '🎵', '\ud800', 'one', 'two'];
   const replies = await Promise.all(values.map(value => start(value)));
   for (const [i, events] of replies.entries()) {
@@ -52,7 +63,10 @@ if (isMainThread) {
   if (workerData === 'throw') throw Error('child failure');
   if (workerData === 'pending') await new Promise(() => {});
   await Promise.resolve();
-  parentPort.postMessage(workerData);
+  if (workerData instanceof SharedArrayBuffer && workerData.byteLength === 0)
+    parentPort.postMessage('empty');
+  else
+    parentPort.postMessage(workerData);
 }
 """)
     assert run(entry) == 'isolated-workers-ok'

@@ -16,7 +16,7 @@ Install the CLI once. All five unmodified scripts run with plain `jxnode`, witho
 | `jxnode streams.mjs` | Pipes `package.json` through gzip into `package.json.gz`. |
 | `jxnode threads.mjs` | Starts a worker on a separate OS thread and prints `Reply from Thread: U09NRSBEQVRB`. |
 
-The examples exercise specific APIs within the built-in modules. For example, the current worker supports a local ES module, string input, and one string reply delivered at worker exit. [Built-in module coverage](doc/host.md#builtin-modules) · [Worker support and planned extensions](doc/worker-threads.md)
+The examples exercise specific APIs within the built-in modules. For example, the current worker supports a local ES module, string or fixed-length `SharedArrayBuffer` input, and one string reply delivered at worker exit. [Built-in module coverage](doc/host.md#builtin-modules) · [Worker support and planned extensions](doc/worker-threads.md)
 
 ## Node.js built-in API coverage
 

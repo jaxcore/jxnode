@@ -137,7 +137,7 @@ Minimal subsets, providing what addon packages and the test suites use:
 | `vm` | `runInNewContext(code)`: evaluates in a new realm of the same runtime |
 | `child_process` | `spawnSync`, `spawn`, `exec`, `execFile`, and `execSync` (below) |
 | `events` | a minimal `EventEmitter` |
-| `worker_threads` | With desktop compatibility enabled, `MessageChannel` and `MessagePort` support same-thread asynchronous delivery, cloning of serializable values, and port lifecycle methods. The CLI includes one-shot local ESM workers with string input and reply. See the [worker experiment and design note](worker-threads.md). |
+| `worker_threads` | With desktop compatibility enabled, `MessageChannel` and `MessagePort` support same-thread asynchronous delivery, cloning of serializable values, and port lifecycle methods. The CLI includes one-shot local ESM workers with string or fixed-length `SharedArrayBuffer` input and one string reply. See the [worker experiment and design note](worker-threads.md). |
 
 ### `child_process`
 
