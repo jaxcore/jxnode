@@ -14,7 +14,30 @@ The parent reads the local ESM source and starts a dedicated OS thread with libu
 
 Run `jxnode test/jaxcore/worker_shared_counter.mjs` to start two workers on one buffer. Each adds 100,000 to the same counter. After both exit, the parent reads its original view and prints `200000`.
 
+Erik Arvidsson’s [Multithreaded JavaScript](https://blog.arv.tools/archives/2026/11/02/18.35.20/) inspired this experiment with shared memory in jxnode workers.
+
 The worker drains its promise jobs, frees its runtime and wakes the parent loop through `uv_async_send()`. The parent joins the thread, delivers a posted message, reports an error if the worker failed, and emits `exit`. Delivery happens at completion. A worker that never finishes will keep the process alive. The worker has a minimal ESM environment and can import `node:worker_threads`; filesystem modules, timers, addons, parent-to-worker messaging, and termination are outside this experiment. [Implementation](../host/worker-experiment.c) · [Isolation and shutdown tests](../test/jaxcore/worker_experiment.py)
+
+## Image filtering on Apple M1 Max
+
+The Sobel benchmark applies the same edge filter to a grayscale image on the main thread or with 2, 4, or 8 fresh workers. Each worker reads from the same source image and writes its own stripe of output rows into the shared buffer. At 1280 × 720, four workers processed the image 3.51× faster than the main thread and eight workers reached 6.27×. For the 64 × 36 thumbnail, the main thread finished fastest. [Benchmark source](../bench/worker-image.mjs)
+
+| Image size | Main thread | 2 workers | 4 workers | 8 workers |
+| --- | ---: | ---: | ---: | ---: |
+| 64 × 36 | 0.50 ms | 1.73 ms | 1.84 ms | 2.09 ms |
+| 320 × 180 | 13.10 ms | 8.36 ms | 5.23 ms | 3.82 ms |
+| 1280 × 720 | 212.10 ms | 114.89 ms | 60.38 ms | 33.85 ms |
+
+Each cell is the median of 10 timed runs after one warm-up per configuration, with the starting configuration rotated each round. Worker timings include startup through exit. Image decoding, buffer setup, and output checks happen outside the timed interval. Every run matched the single-thread reference byte for byte.
+
+To repeat the 720p measurement from the repository root, set `image` to a JPEG path (the recorded run used `violin-studio.jpg`). The benchmark prints all 10 timings per configuration in milliseconds.
+
+```sh
+image=/path/to/image.jpg
+workdir=$(mktemp -d)
+ffmpeg -loglevel error -i "$image" -vf scale=1280:720 -frames:v 1 -f rawvideo -pix_fmt gray "$workdir/image.gray"
+./build-command/jxnode bench/worker-image.mjs "$workdir/image.gray" 1280 720
+```
 
 ## Design note for a fuller implementation
 
