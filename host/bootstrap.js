@@ -1952,14 +1952,11 @@
       const server = new Emitter();
       let handle = null, address = null;
       if (listener !== undefined) { checkCallback(listener); server.on('request', listener); }
-      function request(raw, send) {
-        const lines = Buffer.from(raw).toString('latin1').split('\r\n');
-        const [method, url, protocol] = lines.shift().split(' ');
+      function request(method, httpVersion, parsed, send) {
+        const url = parsed[0];
         const headers = Object.create(null);
-        for (const line of lines) {
-          if (!line) break;
-          const colon = line.indexOf(':');
-          const name = line.slice(0, colon).toLowerCase(), value = line.slice(colon + 1).trim();
+        for (let i = 1; i < parsed.length; i += 2) {
+          const name = parsed[i].toLowerCase(), value = parsed[i + 1].trim();
           headers[name] = headers[name] === undefined ? value : headers[name] + ', ' + value;
         }
         const fields = Object.create(null);
@@ -1999,7 +1996,7 @@
             return this;
           },
         };
-        server.emit('request', {method, url, headers, httpVersion: protocol.slice(5)}, response);
+        server.emit('request', {method, url, headers, httpVersion}, response);
       }
       server.listen = (port, host = '::', callback) => {
         if (handle) throw Error('Server already listening');
