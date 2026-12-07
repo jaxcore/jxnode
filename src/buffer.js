@@ -187,6 +187,11 @@
     return out;
   }
 
+  function encodeLatin1(str, out) {
+    for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 0xff;
+    return out;
+  }
+
   // string -> array of bytes
   function encode(str, enc) {
     switch (enc) {
@@ -200,11 +205,7 @@
         }
         return out;
       }
-      case 'latin1': case 'ascii': {
-        const out = new Array(str.length);
-        for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 0xff;
-        return out;
-      }
+      case 'latin1': case 'ascii': return encodeLatin1(str, new Array(str.length));
       case 'hex': return hexDecode(str);
       default: return base64Decode(str); // base64, base64url
     }
