@@ -1,13 +1,11 @@
 /* HTTP/1 request listeners on the executable's existing libuv loop. */
 #include "http-server.h"
 #include <stdio.h>
-#include <llhttp.h>
+#include "http-fields.h"
+#include "http_request_js.h"
 #include <stdlib.h>
 #include <string.h>
 
-enum { HEADER_LIMIT = 16384 };
-/* Offsets refer to the fixed input buffer, which libuv fills consecutively. */
-typedef struct { uint16_t start, length; } span;
 typedef struct listener listener;
 typedef struct client client;
 struct client {
@@ -21,10 +19,7 @@ struct client {
   int dispatched;
   char *output;
   size_t used;
-  llhttp_t parser;
-  span token;
-  span local_fields[16], *fields;
-  size_t field_count, field_capacity;
+  jx_http_parser http;
   char header[HEADER_LIMIT];
 };
 struct listener {
@@ -67,7 +62,7 @@ static void client_closed(uv_handle_t *h) {
   client **slot = &s->clients;
   while (*slot != c) slot = &(*slot)->next;
   *slot = c->next;
-  if (c->fields != c->local_fields) free(c->fields);
+  jx_http_parser_free(&c->http);
   free(c->output);
   free(c);
   finish_listener(s);
@@ -110,61 +105,6 @@ static JSValue respond(JSContext *ctx, JSValueConst self, int argc,
   return JS_UNDEFINED;
 }
 
-/* llhttp can split a token at any read boundary. In strict HTTP/1 mode the
-   URL, each name, and each value occupy contiguous bytes of our input. */
-static int token_data(llhttp_t *parser, const char *at, size_t n) {
-  client *c = parser->data;
-  if (n) {
-    if (!c->token.length) c->token.start = (uint16_t)(at - c->header);
-    c->token.length += (uint16_t)n;
-  }
-  return 0;
-}
-
-static int token_complete(llhttp_t *parser) {
-  client *c = parser->data;
-  if (c->field_count == c->field_capacity) {
-    size_t capacity = 2 * c->field_capacity;
-    span *fields = malloc(capacity * sizeof(*fields));
-    if (!fields) return HPE_USER;
-    memcpy(fields, c->fields, c->field_count * sizeof(*fields));
-    if (c->fields != c->local_fields) free(c->fields);
-    c->fields = fields;
-    c->field_capacity = capacity;
-  }
-  c->fields[c->field_count++] = c->token;
-  c->token = (span){0};
-  return 0;
-}
-
-static JSValue latin1_string(JSContext *ctx, const char *bytes, size_t n) {
-  size_t i = 0;
-  while (i < n && (unsigned char)bytes[i] < 128) i++;
-  if (i == n) return JS_NewStringLen(ctx, bytes, n);
-  uint16_t *units = malloc(n * sizeof(*units));
-  if (!units) return JS_ThrowOutOfMemory(ctx);
-  for (i = 0; i < n; i++) units[i] = (unsigned char)bytes[i];
-  JSValue result = JS_NewStringUTF16(ctx, units, n);
-  free(units);
-  return result;
-}
-
-static JSValue request_fields(JSContext *ctx, const client *c) {
-  JSValue fields = JS_NewArray(ctx);
-  if (JS_IsException(fields)) return fields;
-  for (size_t i = 0; i < c->field_count; i++) {
-    span field = c->fields[i];
-    JSValue value = latin1_string(ctx, c->header + field.start, field.length);
-    if (JS_IsException(value) ||
-        JS_DefinePropertyValueUint32(ctx, fields, i, value, JS_PROP_C_W_E) < 0) {
-      JS_FreeValue(ctx, fields);
-      return JS_EXCEPTION;
-    }
-  }
-  return fields;
-}
-
-static int headers_complete(llhttp_t *parser) { (void)parser; return HPE_PAUSED; }
 static void alloc_header(uv_handle_t *h, size_t suggested, uv_buf_t *buf) {
   (void)suggested;
   client *c = h->data;
@@ -175,18 +115,13 @@ static void read_header(uv_stream_t *stream, ssize_t count, const uv_buf_t *buf)
   client *c = stream->data;
   if (count < 0) { close_client(c); return; }
   if (!count) return;
-  llhttp_errno_t parsed = llhttp_execute(&c->parser, buf->base, count);
+  (void)buf;
+  int status = jx_http_parse(&c->http, c->header, c->used, count);
   c->used += count;
-  if (parsed == HPE_OK && c->used < HEADER_LIMIT) return;
-  const char *error = NULL;
-  if (parsed == HPE_OK) error = "431 Request Header Fields Too Large";
-  else if (parsed != HPE_PAUSED || c->parser.http_major != 1 ||
-           c->parser.http_minor > 1 || c->parser.upgrade ||
-           (c->parser.flags & F_TRANSFER_ENCODING) || c->parser.content_length)
-    error = "400 Bad Request";
-  else if (c->parser.method != HTTP_GET && c->parser.method != HTTP_HEAD)
-    error = "405 Method Not Allowed";
-  if (error) {
+  if (!status) return;
+  if (status != 200) {
+    const char *error = status == 431 ? "431 Request Header Fields Too Large" :
+                        status == 405 ? "405 Method Not Allowed" : "400 Bad Request";
     char message[180];
     int n = snprintf(message, sizeof(message), "HTTP/1.1 %s\r\n%sConnection: close\r\nContent-Length: 0\r\n\r\n",
                      error, !strcmp(error, "405 Method Not Allowed") ? "Allow: GET, HEAD\r\n" : "");
@@ -198,9 +133,9 @@ static void read_header(uv_stream_t *stream, ssize_t count, const uv_buf_t *buf)
   JSContext *ctx = c->server->ctx;
   JSValue id = JS_NewInt64(ctx, c->id);
   JSValue args[] = {
-    JS_NewString(ctx, llhttp_method_name(c->parser.method)),
-    JS_NewString(ctx, c->parser.http_minor ? "1.1" : "1.0"),
-    request_fields(ctx, c),
+    JS_NewString(ctx, llhttp_method_name(c->http.parser.method)),
+    JS_NewString(ctx, c->http.parser.http_minor ? "1.1" : "1.0"),
+    jx_http_fields(ctx, &c->http),
     JS_NewCFunctionData(ctx, respond, 1, 0, 1, &id)
   };
   if (JS_IsException(args[0]) || JS_IsException(args[1]) ||
@@ -230,10 +165,7 @@ static void accept_client(uv_stream_t *stream, int status) {
       uv_timer_init(http_loop, &c->deadline) < 0) { close_client(c); return; }
   c->handles++;
   c->deadline.data = c;
-  llhttp_init(&c->parser, HTTP_REQUEST, &settings);
-  c->parser.data = c;
-  c->fields = c->local_fields;
-  c->field_capacity = sizeof(c->local_fields) / sizeof(c->local_fields[0]);
+  jx_http_parser_init(&c->http, &settings);
   if (uv_timer_start(&c->deadline, expired, 60000, 0) < 0 ||
       uv_read_start((uv_stream_t *)&c->tcp, alloc_header, read_header) < 0)
     close_client(c);
@@ -295,10 +227,10 @@ int http_server_add_natives(JSContext *ctx, JSValueConst natives, uv_loop_t *loo
                             spawn_dispatch_fn callback) {
   http_loop = loop;
   dispatch = callback;
-  llhttp_settings_init(&settings);
-  settings.on_url = settings.on_header_field = settings.on_header_value = token_data;
-  settings.on_url_complete = settings.on_header_field_complete =
-      settings.on_header_value_complete = token_complete;
-  settings.on_headers_complete = headers_complete;
+  jx_http_settings_init(&settings);
+  JSValue factory = JS_Eval(ctx, (const char *)qn_http_request_js, qn_http_request_js_len,
+                            "jxnode:http-request", JS_EVAL_TYPE_GLOBAL);
+  if (JS_IsException(factory) || JS_SetPropertyStr(ctx, natives, "httpRequest", factory) < 0)
+    return -1;
   return JS_SetPropertyStr(ctx, natives, "httpListen", JS_NewCFunction(ctx, listen_http, "httpListen", 4));
 }

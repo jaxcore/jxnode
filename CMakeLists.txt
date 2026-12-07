@@ -182,6 +182,7 @@ function(qjsnapi_embed input name)
 endfunction()
 qjsnapi_embed(src/buffer.js buffer_js)
 qjsnapi_embed(host/bootstrap.js bootstrap_js)
+qjsnapi_embed(host/http-request.js http_request_js)
 qjsnapi_embed(host/format.js format_js)
 qjsnapi_embed(host/vendor/noble-hashes.js hash_js)
 qjsnapi_embed(host/vendor/readable-stream.cjs stream_js)
@@ -296,7 +297,8 @@ FetchContent_Declare(llhttp
   URL_HASH SHA256=1eb813c7437b31a87496a1cd3ed79f00746720f5e7e29c79b42c02cb69f36c39
   SOURCE_SUBDIR jxnode-no-subproject)
 FetchContent_MakeAvailable(llhttp)
-target_sources(jxnode PRIVATE host/http-server.c
+target_sources(jxnode PRIVATE host/http-server.c host/http-fields.c
+  "${QJSNAPI_GENERATED_DIR}/http_request_js.h"
   "${llhttp_SOURCE_DIR}/src/api.c" "${llhttp_SOURCE_DIR}/src/http.c" "${llhttp_SOURCE_DIR}/src/llhttp.c")
 target_include_directories(jxnode PRIVATE "${llhttp_SOURCE_DIR}/include")
 find_package(CURL QUIET)
