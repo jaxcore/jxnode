@@ -21,6 +21,10 @@ const server = createServer((req, res) => {
                             Object.getPrototypeOf(req.headers) === null]));
     return;
   }
+  if (req.url === '/close') {
+    res.writeHead(200, {Connection: 'Close'}).end('closing');
+    return;
+  }
   if (req.url === '/done') server.close(() => console.log('closed'));
   setTimeout(() => res.writeHead(201, {'Content-Type': 'text/plain'}).end(
     req.method + ':' + req.headers['x-label'] + ':café'), 1);
@@ -75,6 +79,40 @@ with tempfile.TemporaryDirectory() as tmp:
             response = HTTPResponse(raw)
             response.begin()
             assert json.loads(response.read()) == ['GET', '/fields', '1.1', {}, True]
+        # Exercise default HTTP/1.1 persistence, followed by an explicit close.
+        conn = HTTPConnection('127.0.0.1', port, timeout=3)
+        conn.request('GET', '/fields')
+        r = conn.getresponse()
+        assert r.getheader('Connection') == 'keep-alive'
+        r.read()
+        first_socket = conn.sock
+        assert first_socket is not None
+        conn.request('HEAD', '/fields')
+        r = conn.getresponse()
+        assert r.status == 200 and not r.read() and conn.sock is first_socket
+        conn.request('GET', '/close')
+        r = conn.getresponse()
+        assert r.getheader('Connection') == 'close' and r.read() == b'closing'
+        assert conn.sock is None
+        conn.close()
+
+        # A delayed first response must precede a pipelined, fragmented second one.
+        with socket.create_connection(('127.0.0.1', port), timeout=3) as raw:
+            raw.sendall(b'GET / HTTP/1.1\r\nX-Label: first\r\n\r\nGET /fields?p=2 HT')
+            time.sleep(0.03)
+            raw.sendall(b'TP/1.1\r\nConnection: close\r\n\r\n')
+            data = b''.join(iter(lambda: raw.recv(4096), b''))
+            assert data.count(b'HTTP/1.1 ') == 2 and data.index(b'GET:first:') < data.index(b'/fields?p=2')
+        for version, connection, expected in [
+                ('1.0', '', 'close'), ('1.0', 'keep-alive', 'keep-alive'), ('1.1', 'close', 'close')]:
+            with socket.create_connection(('127.0.0.1', port), timeout=3) as raw:
+                header = f'Connection: {connection}\r\n' if connection else ''
+                raw.sendall(f'GET /fields HTTP/{version}\r\n{header}\r\n'.encode())
+                r = HTTPResponse(raw)
+                r.begin()
+                assert r.getheader('Connection') == expected and r.read()
+                if expected == 'close':
+                    assert raw.recv(1) == b''
         with socket.create_connection(('127.0.0.1', port), timeout=3) as partial:
             partial.sendall(b'GET / HTTP/1.1\r\nHost: ')
             assert request('GET', '/done')[0] == 201
