@@ -131,6 +131,6 @@ jobs:
           else
             gh release create "$RELEASE_TAG" "dist/$PACKAGE.zip" dist/SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "JXNode ${RELEASE_TAG#jxnode-v}" \
+              --title "jxnode ${RELEASE_TAG#jxnode-v}" \
               --notes "Experimental macOS arm64 release with partial Node.js compatibility. Includes the five Node.js homepage examples and a built-in local static server. The binary is not notarized. If macOS blocks the download, see [building from source](https://github.com/jaxcore/jxnode/blob/$RELEASE_TAG/README.md#build-and-run-on-macos)."
           fi
