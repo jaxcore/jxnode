@@ -4,7 +4,7 @@ Vite is a compatibility test for jxnode. A single production build exercises mod
 
 ## What the build uncovered
 
-Vite 8.3.8 embeds the WebAssembly version of `es-module-lexer`. On macOS, Jaxcore JS executes Vite’s JavaScript, and `jxwasm` supplies the `WebAssembly` API through a signed JavaScriptCore helper. A diagnostic build confirmed that Vite compiled and instantiated the same 11,800-byte module shipped in `es-module-lexer` 2.3.2. Packages can also use the bridge directly. [macOS build instructions](building.md#macos-webassembly)
+Vite 8.3.8 embeds the WebAssembly version of `es-module-lexer`. On macOS, JXScript executes Vite’s JavaScript, and `jxwasm` supplies the `WebAssembly` API through a signed JavaScriptCore helper. A diagnostic build confirmed that Vite compiled and instantiated the same 11,800-byte module shipped in `es-module-lexer` 2.3.2. Packages can also use the bridge directly. [macOS build instructions](building.md#macos-webassembly)
 
 Getting past the lexer exposed two gaps in Node.js compatibility. Vite’s CLI needed `EventTarget` and `CustomEvent`, which the desktop compatibility preload now supplies. Loading a Vue plugin config then exposed a missing callback form of `fs.unlink`: Vite uses it to remove its temporary bundled config. The fix reuses the filesystem operation behind `fs.promises.unlink`.
 

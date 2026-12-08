@@ -19,7 +19,7 @@
 // OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-// Adapted from Node.js v18.20.8 lib/path.js for the standalone Jaxcore JS host.
+// Adapted from Node.js v18.20.8 lib/path.js for the standalone JXScript host.
 export function createPath(process) {
   const FunctionPrototypeBind = Function.call.bind(Function.prototype.bind);
   const StringPrototypeCharCodeAt = Function.call.bind(String.prototype.charCodeAt);

@@ -7,7 +7,7 @@ description: Trace how jxnode loads Node.js modules and npm packages, diagnose m
 
 ## Follow a script through the runtime
 
-The CLI creates a Jaxcore JS (QuickJS) context, installs native operations, evaluates the embedded host JavaScript, and drives the libuv event loop and pending JavaScript jobs. Start in [host/main.c](../../host/main.c) for startup, asynchronous callbacks and native module loading. For a module-resolution problem, trace the requested specifier through the loaders and built-in registry in [host/bootstrap.js](../../host/bootstrap.js). Node-API support lets the runtime load compiled addons. JavaScript packages use the host’s built-ins as well as code resolved from disk. [Host and module reference](../../doc/host.md)
+The CLI creates a JXScript (QuickJS) context, installs native operations, evaluates the embedded host JavaScript, and drives the libuv event loop and pending JavaScript jobs. Start in [host/main.c](../../host/main.c) for startup, asynchronous callbacks and native module loading. For a module-resolution problem, trace the requested specifier through the loaders and built-in registry in [host/bootstrap.js](../../host/bootstrap.js). Node-API support lets the runtime load compiled addons. JavaScript packages use the host’s built-ins as well as code resolved from disk. [Host and module reference](../../doc/host.md)
 
 The plain CLI includes the built-ins used by the five homepage examples. With `-r jxnode-node-compat`, the [desktop preload](../../host/node-compat/index.cjs) enables the [platform adapters](../../host/platform.js) and registers additional package-backed implementations. Check which implementation a failing caller actually receives before changing either layer.
 

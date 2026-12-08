@@ -4,7 +4,7 @@ These commands run the tooling CLIs directly. The runner prints the command, ins
 
 ## Prepare jxnode
 
-From the jxnode checkout, with Jaxcore JS at `../jaxcore-js`:
+From the jxnode checkout, with JXScript at `../jxscript`:
 
 ```sh
 cmake -S . -B build-command -DCMAKE_BUILD_TYPE=Release
@@ -17,7 +17,7 @@ The fixture installs the desktop preload from the jxnode checkout and pins its n
 
 ## Vite and Vitest from Vue Counter
 
-Install the fixture’s locked dependencies with `npm ci` in its directory. The Vue Counter project uses the sibling Jaxcore Build CLI checkout as a local development dependency. The versions used for the compatibility checks are Vite 7.3.8 and Vitest 3.2.7. [Vue Counter project](https://github.com/jaxcore/jaxcore-interface/tree/HEAD/examples/web-examples/counter-vuejs)
+Install the fixture’s locked dependencies with `npm ci` in its directory. The Vue Counter project uses the sibling Jaxcore CLI checkout as a local development dependency. The versions used for the compatibility checks are Vite 7.3.8 and Vitest 3.2.7. [Vue Counter project](https://github.com/jaxcore/jaxcore-interface/tree/HEAD/examples/web-examples/counter-vuejs)
 
 ```sh
 python3 test/compat/run_tooling.py \
@@ -28,7 +28,7 @@ This runs both `vite build` and `vitest run` directly and writes build output to
 
 Add `--vite-js-lexer` to run a second Vite 7 build in the same probe. The runner copies Vite into the temporary directory and swaps its bundled WebAssembly lexer for the matching installed `es-module-lexer/js` entry point. The switch uses Vite 7’s bundle layout and checks that the bundled version matches the installed lexer before editing the copy. [ES Module Lexer JavaScript build](https://github.com/guybedford/es-module-lexer#csp-asmjs-build)
 
-Use `--vite-js-lexer --vite-esnext` to also test unminified ESNext output. This adds `--target esnext --minify false` to the extra build, bypassing esbuild for the Vue Counter HTML fixture. The plain Vite build of this fixture produces `index.html`. Its Jaxcore Interface application bundle is built separately by Jaxcore Build.
+Use `--vite-js-lexer --vite-esnext` to also test unminified ESNext output. This adds `--target esnext --minify false` to the extra build, bypassing esbuild for the Vue Counter HTML fixture. The plain Vite build of this fixture produces `index.html`. Its Jaxcore Interface application bundle is built separately by Jaxcore CLI.
 
 ## One-worker upstream Vue reactivity suite
 

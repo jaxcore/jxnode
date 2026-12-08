@@ -1,4 +1,4 @@
-"""Verify Jest's in-band paths and the desktop package adapters under Jaxcore JS."""
+"""Verify Jest's in-band paths and the desktop package adapters under JXScript."""
 import os
 from pathlib import Path
 import subprocess
