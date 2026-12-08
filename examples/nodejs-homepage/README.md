@@ -4,14 +4,15 @@ These five ES modules are copied from the English Node.js homepage. The included
 
 ## Build and run all five on macOS
 
-These instructions require a source checkout containing this directory and the matching Jaxcore JS checkout at `../jaxcore-js`. Install a C compiler and macOS SDK with zlib (Xcode Command Line Tools), CMake 3.24 or newer, and Git. CMake downloads pinned libuv and llhttp sources on first configure. Node.js, npm, and the desktop preload are optional for these examples.
+Start with the [macOS build instructions](../../README.md#build-and-run-on-macos), which include the tested JXScript tag and an HTTP-only quickstart. These examples run without Node.js, npm, or the desktop preload.
 
 1. From the jxnode repository root, build and install the CLI. This installs the examples under the same prefix.
 
    ```sh
-   cmake -S . -B build-homepage -DCMAKE_BUILD_TYPE=Release -DQJSNAPI_BUILD_TESTS=OFF -DJXNODE_WASM=OFF -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+   cmake -S . -B build-homepage -DCMAKE_BUILD_TYPE=Release -DQJSNAPI_BUILD_TESTS=OFF \
+     -DJXNODE_WASM=OFF -DQJSNAPI_QUICKJS_DIR="$PWD/../jxscript"
    cmake --build build-homepage --parallel
-   cmake --install build-homepage
+   cmake --install build-homepage --prefix "$HOME/.local"
    export PATH="$HOME/.local/bin:$PATH"
    ```
 

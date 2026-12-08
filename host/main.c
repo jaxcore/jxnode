@@ -3,6 +3,7 @@
  *
  *   jxnode [options] <script.js> [args...]
  *   jxnode [options] -e <code> [args...]
+ *   jxnode [options] --lite-http-server [--port 3000] [directory]
  *
  * Options (Node.js names), also read from NODE_OPTIONS (where the options
  * only Node.js knows are ignored):
@@ -99,6 +100,7 @@ static const char *file_root;
 #include "hash_js.h"
 #include "stream_js.h"
 #include "platform_js.h"
+#include "lite_http_server_js.h"
 #include "path_js.h"
 #include "bootstrap_js.h" /* generated: qn_bootstrap_js, qn_bootstrap_js_len */
 #include "qjsnapi.h"
@@ -119,6 +121,7 @@ int jxnode_install_wasm(JSContext *ctx);
 static int g_exit_requested;
 /* -e / --eval: the code to run instead of a script, or NULL. */
 static const char *g_eval_code;
+static bool g_lite_http_server;
 /* -r / --require: modules loaded before the script (from the command line
  * and NODE_OPTIONS), in order. */
 #define MAX_PRELOADS 16
@@ -1611,6 +1614,12 @@ static JSValue platform_installer(JSContext *ctx, JSValueConst this_val,
   return install;
 }
 
+static JSValue run_lite_http_server(JSContext *ctx, JSValueConst this_val,
+                                   int argc, JSValueConst *argv) {
+  return JS_Eval(ctx, (const char *)qn_lite_http_server_js, qn_lite_http_server_js_len,
+                 "jx:lite-http-server", JS_EVAL_TYPE_MODULE);
+}
+
 static JSValue make_natives(JSContext *ctx, int argc, char **argv) {
   JSValue n = JS_NewObject(ctx);
   if (JS_IsException(n)) return n;
@@ -1622,6 +1631,8 @@ static JSValue make_natives(JSContext *ctx, int argc, char **argv) {
   set_fn(ctx, n, "watchStdin", watch_stdin, 1);
 #endif
   set_fn(ctx, n, "platformInstaller", platform_installer, 0);
+  if (g_lite_http_server)
+    set_fn(ctx, n, "liteHttpServer", run_lite_http_server, 0);
   set_fn(ctx, n, "access", native_access, 2);
   set_fn(ctx, n, "errName", native_error_name, 1);
   set_fn(ctx, n, "openFd", native_open_fd, 4);
@@ -1699,7 +1710,7 @@ static JSValue make_natives(JSContext *ctx, int argc, char **argv) {
   JS_SetPropertyStr(ctx, n, "napiVersion",
                     JS_NewUint32(ctx, qjsnapi_napi_version()));
 
-  /* process.argv = [execPath, absolute script path, args...] */
+  /* process.argv = [execPath, script or built-in entry point, args...] */
   char *exec = real_path(argv[0]);
   JS_SetPropertyStr(ctx, n, "execPath", JS_NewString(ctx, exec ? exec : argv[0]));
   JSValue args = JS_NewArray(ctx);
@@ -1708,7 +1719,7 @@ static JSValue make_natives(JSContext *ctx, int argc, char **argv) {
   /* With -e there is no script: argv[1...] are the arguments. */
   int first_arg = 1;
   if (!g_eval_code) {
-    char *script = real_path(argv[1]);
+    char *script = g_lite_http_server ? NULL : real_path(argv[1]);
     JS_SetPropertyUint32(ctx, args, 1,
                          JS_NewString(ctx, script ? script : argv[1]));
     free(script);
@@ -1952,8 +1963,9 @@ static int run(JSContext *ctx, qjsnapi_host *host, int argc, char **argv) {
   qjsnapi_host_set_uncaught_handler(host, on_napi_uncaught, NULL);
   qjsnapi_host_set_checkpoint(host, host_checkpoint, NULL);
 
-  JSValue run_main =
-      JS_GetPropertyStr(ctx, api, g_eval_code ? "runEval" : "runMain");
+  const char *entry = g_lite_http_server ? "runLiteHttpServer" :
+                      g_eval_code ? "runEval" : "runMain";
+  JSValue run_main = JS_GetPropertyStr(ctx, api, entry);
   JSValue script = JS_NewString(ctx, g_eval_code ? g_eval_code : argv[1]);
   JSValue r = JS_Call(ctx, run_main, JS_UNDEFINED, 1, &script);
   JS_FreeValue(ctx, script);
@@ -2096,12 +2108,16 @@ static int parse_node_options(int *force_policy) {
   return 0;
 }
 
-/* Options before the script. Returns the index of the script in argv (with
- * -e: of the first argument), or -1 after printing an error. */
+/* Returns the index of the script or built-in entry point in argv (with -e:
+ * of the first argument), or -1 after printing an error. */
 static int parse_options(int argc, char **argv, int *force_policy) {
   if (parse_node_options(force_policy) < 0) return -1;
   int i = 1;
   for (; i < argc && argv[i][0] == '-' && argv[i][1] != '\0'; i++) {
+    if (strcmp(argv[i], "--lite-http-server") == 0) {
+      g_lite_http_server = true;
+      return i;
+    }
     int r = parse_option(argc, argv, &i, force_policy, false);
     if (r < 0) return -1;
     if (r == 1) return i + 1; /* -e: what follows are the arguments */
@@ -2131,11 +2147,12 @@ int main(int argc, char **argv) {
   if (script >= argc && !g_eval_code) {
     fprintf(stderr,
             "usage: %s [options] <script.js> [args...]\n"
+            "       %s --lite-http-server [--port 3000] [directory]\n"
             "jxnode: Node-API %u for QuickJS %s\n",
-            argv[0], qjsnapi_napi_version(), QJS_VERSION_STR);
+            argv[0], argv[0], qjsnapi_napi_version(), QJS_VERSION_STR);
     return 2;
   }
-  /* From here on argv is [executable, script, args...], or with -e
+  /* From here on argv is [executable, entry point, args...], or with -e
    * [executable, args...]. */
   argv[script - 1] = argv[0];
   argv += script - 1;

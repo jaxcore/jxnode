@@ -2153,12 +2153,17 @@
     mainModule.loaded = true;
   }
 
+  function runLiteHttpServer() {
+    runPreloads();
+    return natives.liteHttpServer();
+  }
+
   function emitBeforeExit() {
     process.emit('beforeExit', process.exitCode | 0);
   }
 
   return {
-    runMain, runEval, emitExit, emitBeforeExit, runDueTimer, immediateCount,
+    runMain, runEval, runLiteHttpServer, emitExit, emitBeforeExit, runDueTimer, immediateCount,
     runImmediate, fatalException, unhandledRejection, resolveESModule, isESModule,
     loadESModuleBridge, commonJSExportNames, moduleURL: path => builtins.url.pathToFileURL(path).href,
   };

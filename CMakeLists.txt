@@ -19,7 +19,7 @@ option(QJSNAPI_BUILD_SHARED
 # Recorded in BUILDINFO.txt of the installed tree (set by the release workflow).
 set(QJSNAPI_QUICKJS_BUILD_REF
     ""
-    CACHE STRING "Revision of Jaxcore JS, for BUILDINFO.txt")
+    CACHE STRING "Revision of JXScript, for BUILDINFO.txt")
 
 # The shared library contains QuickJS and libuv: every object must be
 # position-independent, theirs included.
@@ -28,8 +28,8 @@ if(QJSNAPI_BUILD_SHARED)
 endif()
 
 set(QJSNAPI_QUICKJS_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/../jaxcore-js"
-    CACHE PATH "Source tree of Jaxcore JS")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../jxscript"
+    CACHE PATH "Source tree of JXScript")
 # QuickJS uses GNU C extensions and quickjs-libc relies on MinGW headers:
 # Microsoft Visual C++ (and clang-cl) cannot build it. Fail early with the
 # supported alternatives instead of an error deep inside quickjs.c.
@@ -119,6 +119,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   endif()
 endif()
 if(EXISTS "${QJSNAPI_QUICKJS_DIR}/CMakeLists.txt")
+  if(EXISTS "${QJSNAPI_QUICKJS_DIR}/jaxcore-temporal.inc")
+    option(JAXCORE_JS_TEMPORAL "Include Temporal in jxnode" ON)
+  endif()
   set(QJS_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
   set(QJS_BUILD_LIBC ON CACHE BOOL "" FORCE)
   add_subdirectory("${QJSNAPI_QUICKJS_DIR}" quickjs EXCLUDE_FROM_ALL)
@@ -142,7 +145,7 @@ if(EXISTS "${QJSNAPI_QUICKJS_DIR}/CMakeLists.txt")
     target_compile_options(qjs PRIVATE $<$<CONFIG:Debug>:-O1>)
   endif()
 else()
-  message(FATAL_ERROR "Set QJSNAPI_QUICKJS_DIR to the Jaxcore JS source directory")
+  message(FATAL_ERROR "Set QJSNAPI_QUICKJS_DIR to the JXScript source directory")
 endif()
 
 # ------------------------------------------------------------------------------
@@ -183,6 +186,7 @@ endfunction()
 qjsnapi_embed(src/buffer.js buffer_js)
 qjsnapi_embed(host/bootstrap.js bootstrap_js)
 qjsnapi_embed(host/http-request.js http_request_js)
+qjsnapi_embed(examples/lite-http-server.mjs lite_http_server_js)
 qjsnapi_embed(host/format.js format_js)
 qjsnapi_embed(host/vendor/noble-hashes.js hash_js)
 qjsnapi_embed(host/vendor/readable-stream.cjs stream_js)
@@ -250,6 +254,7 @@ set(CMAKE_C_LINK_LIBRARY_USING_QJSNAPI_WHOLE_ARCHIVE_SUPPORTED TRUE)
 
 add_executable(jxnode host/main.c host/spawn.c host/worker-experiment.c
                             "${QJSNAPI_GENERATED_DIR}/bootstrap_js.h"
+                            "${QJSNAPI_GENERATED_DIR}/lite_http_server_js.h"
                             "${QJSNAPI_GENERATED_DIR}/format_js.h"
                             "${QJSNAPI_GENERATED_DIR}/hash_js.h"
                             "${QJSNAPI_GENERATED_DIR}/stream_js.h"
@@ -437,8 +442,15 @@ install(DIRECTORY "${libuv_SOURCE_DIR}/include/"
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR})
 set(_qjsnapi_licenses "${libuv_SOURCE_DIR}/LICENSE" libuv.txt
                       "${libuv_SOURCE_DIR}/LICENSE-extra" libuv-extra.txt)
-list(APPEND _qjsnapi_licenses "${QJSNAPI_QUICKJS_DIR}/LICENSE" Jaxcore-JS.txt
+list(APPEND _qjsnapi_licenses "${QJSNAPI_QUICKJS_DIR}/LICENSE" JXScript.txt
      "${QJSNAPI_QUICKJS_DIR}/LICENSE.unicode" Unicode.txt)
+if(QJSNAPI_INSTALL_HOST)
+  list(APPEND _qjsnapi_licenses
+       "${llhttp_SOURCE_DIR}/LICENSE" llhttp.txt
+       "${CMAKE_CURRENT_SOURCE_DIR}/host/vendor/noble-hashes.LICENSE" noble-hashes.txt
+       "${CMAKE_CURRENT_SOURCE_DIR}/host/vendor/path.LICENSE" node-path.txt
+       "${CMAKE_CURRENT_SOURCE_DIR}/host/vendor/readable-stream.LICENSE" readable-stream.txt)
+endif()
 if(JXNODE_JAXCORE_FILE)
   install(FILES include/jxnode-file.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
   list(APPEND _qjsnapi_licenses "${_jxfile}/LICENSE" Jaxcore-File.txt)
@@ -455,7 +467,7 @@ if(DEFINED ZIG_TARGET)
 else()
   set(_qjsnapi_target "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
 endif()
-set(_qjsnapi_quickjs "Jaxcore JS")
+set(_qjsnapi_quickjs "JXScript")
 if(QJSNAPI_QUICKJS_BUILD_REF)
   string(APPEND _qjsnapi_quickjs " (${QJSNAPI_QUICKJS_BUILD_REF})")
 endif()

@@ -73,7 +73,7 @@ export function install(builtins, natives, process) {
   // Some packages import optional backends eagerly (e.g. Watchman's socket).
   function unavailable(feature) {
     return function () {
-      const error = new Error(feature + ' is unavailable in the Jaxcore JS host');
+      const error = new Error(feature + ' is unavailable in the JXScript host');
       error.code = 'ERR_NOT_IMPLEMENTED';
       throw error;
     };
@@ -87,7 +87,7 @@ export function install(builtins, natives, process) {
     clearScreenDown: (stream, callback) => stream.write('\x1b[0J', callback),
     createInterface: unavailable('readline.createInterface'),
   });
-  // These bytes are specific to Jaxcore JS. A separate cache directory
+  // These bytes are specific to JXScript. A separate cache directory
   // keeps engine-specific serialized data apart from Node's V8 caches.
   register('v8', {
     serialize: value => Buffer.from(binary.write(value, binary.WRITE_OBJ_REFERENCE)),

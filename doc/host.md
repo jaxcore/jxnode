@@ -23,11 +23,13 @@ the executable at build time by `cmake/embed.cmake`) and `host/spawn.c`
 ```sh
 jxnode [options] script.js [args...]
 jxnode [options] -e <code> [args...]
+jxnode [options] --lite-http-server [--port 3000] [directory]
 ```
 
 | Option | Effect |
 |---|---|
 | `-e`, `--eval <code>` | run `code` instead of a script; `process.argv` is `[execPath, args...]` |
+| `--lite-http-server` | serve local static files on `127.0.0.1`. Arguments after this flag belong to the server. [Usage and limits](../README.md#serve-a-static-website-locally) |
 | `-r`, `--require <module>` | load the module before the script; repeatable |
 | `--force-node-api-uncaught-exceptions-policy[=true\|false]` | report exceptions from thread-safe function callbacks of Node-API < 10 addons as uncaught instead of a `DEP0168` warning (see [async.md](node-api/async.md#exceptions-in-call_js_cb)) |
 | `--no-force-node-api-uncaught-exceptions-policy` | the default |
@@ -38,7 +40,7 @@ jxnode [options] -e <code> [args...]
   shared with Node.js (a test that sets `NODE_OPTIONS=--max-old-space-size=…`
   for its children still works).
 - On the command line an unknown option exits with code **9**, as in Node.js.
-- Without a script or `-e`, the usage is printed and the exit code is 2.
+- Without a script, `-e`, or a built-in command, the usage is printed and the exit code is 2.
 
 Examples:
 

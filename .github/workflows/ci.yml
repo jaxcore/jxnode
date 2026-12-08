@@ -1,8 +1,6 @@
-name: CI
+name: Upstream quickjs-napi CI
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
     inputs:
       quickjs_build_ref:
@@ -10,7 +8,6 @@ on:
         type: string
         required: false
         default: ""
-  # Called by release.yml, which passes the quickjs-build release it packages.
   workflow_call:
     inputs:
       quickjs_build_ref:
