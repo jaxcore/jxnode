@@ -1,6 +1,6 @@
 # jxnode
 
-[![macOS arm64 release package](https://github.com/jaxcore/jxnode/actions/workflows/release.yml/badge.svg?branch=master)](https://github.com/jaxcore/jxnode/actions/workflows/release.yml)
+[![macOS arm64 release package](https://github.com/jaxcore/jxnode/actions/workflows/release.yml/badge.svg?branch=master&event=workflow_dispatch)](https://github.com/jaxcore/jxnode/actions/workflows/release.yml)
 
 jxnode is a desktop runtime with partial Node.js compatibility and a fork of [quickjs-napi](https://github.com/napi-bindings/quickjs-napi), written by [@NickNaso](https://github.com/NickNaso). It runs ECMAScript modules and CommonJS packages on [JXScript](https://github.com/jaxcore/jxscript), an embeddable ECMAScript engine based on [QuickJS-NG](https://github.com/quickjs-ng/quickjs). jxnode uses libuv for asynchronous I/O and loads native Node-API addons. On macOS it can also run WebAssembly and build a Vite application.
 

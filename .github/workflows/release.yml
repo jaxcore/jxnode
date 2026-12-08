@@ -12,6 +12,8 @@ permissions:
 jobs:
   package:
     runs-on: macos-15
+    outputs:
+      archive: ${{ steps.version.outputs.archive }}
     env:
       JXSCRIPT_TAG: jxscript-v0.0.1
       JXSCRIPT_COMMIT: 783fb16c09a01d05433bfd9621839f47c08a2c41
@@ -29,6 +31,7 @@ jobs:
           persist-credentials: false
 
       - name: Check source versions
+        id: version
         shell: bash
         run: |
           test "$(uname -m)" = arm64
@@ -39,6 +42,7 @@ jobs:
             test "$GITHUB_REF_NAME" = "jxnode-v$version"
           fi
           echo "PACKAGE=jxnode-$version-macos-arm64" >> "$GITHUB_ENV"
+          echo "archive=jxnode-$version-macos-arm64" >> "$GITHUB_OUTPUT"
 
       - name: Build and install
         shell: bash
@@ -77,3 +81,25 @@ jobs:
             dist/${{ env.PACKAGE }}.zip
             dist/SHA256SUMS
           if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.archive }}
+          path: dist
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ needs.package.outputs.archive }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/$PACKAGE.zip" dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "JXNode ${GITHUB_REF_NAME#jxnode-v}" \
+            --notes "Experimental macOS arm64 release with partial Node.js compatibility. Includes the five Node.js homepage examples and a built-in local static server. The binary is not notarized. If macOS blocks the download, see [building from source](https://github.com/jaxcore/jxnode/blob/$GITHUB_SHA/README.md#build-and-run-on-macos)."
