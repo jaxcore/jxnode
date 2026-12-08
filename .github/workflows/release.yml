@@ -82,7 +82,7 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
 
-  draft:
+  publish:
     if: github.ref_type == 'tag'
     needs: package
     runs-on: ubuntu-24.04
@@ -94,12 +94,12 @@ jobs:
           name: ${{ needs.package.outputs.archive }}
           path: dist
 
-      - name: Create draft release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE: ${{ needs.package.outputs.archive }}
         run: |
           gh release create "$GITHUB_REF_NAME" "dist/$PACKAGE.zip" dist/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "JXNode ${GITHUB_REF_NAME#jxnode-v}" \
             --notes "Experimental macOS arm64 release with partial Node.js compatibility. Includes the five Node.js homepage examples and a built-in local static server. The binary is not notarized. If macOS blocks the download, see [building from source](https://github.com/jaxcore/jxnode/blob/$GITHUB_SHA/README.md#build-and-run-on-macos)."

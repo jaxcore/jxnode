@@ -85,8 +85,8 @@ examples under `share/jxnode/examples/nodejs-homepage/`.
 The **JXNode macOS arm64 release package** workflow builds with the pinned
 JXScript 0.0.1 commit and uploads the ZIP and SHA-256 checksum as a workflow
 artifact. Run it manually from Actions or push a matching version tag such
-as `jxnode-v0.0.1`. The workflow creates a draft on a matching tag after the
-package passes its smoke tests. The release maintainer can review and publish
-the draft.
+as `jxnode-v0.0.1`. A run on a matching tag publishes the GitHub release with
+the ZIP and checksum after the package passes its smoke tests. A manual run on
+the default branch uploads the build artifacts for inspection.
 The inherited quickjs-napi CI matrix remains available for manual use and
 still needs to be adapted to the JXScript source tree.
