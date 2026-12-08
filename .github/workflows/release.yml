@@ -2,6 +2,11 @@ name: JXNode macOS arm64 release package
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing JXNode tag to build and publish (leave blank to build only)
+        type: string
+        required: false
   push:
     tags:
       - 'jxnode-v*'
@@ -14,6 +19,7 @@ jobs:
     runs-on: macos-15
     outputs:
       archive: ${{ steps.version.outputs.archive }}
+      release_tag: ${{ steps.version.outputs.release_tag }}
     env:
       JXSCRIPT_TAG: jxscript-v0.0.1
       JXSCRIPT_COMMIT: 783fb16c09a01d05433bfd9621839f47c08a2c41
@@ -21,6 +27,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: jxnode
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
           persist-credentials: false
 
       - uses: actions/checkout@v7
@@ -33,16 +40,26 @@ jobs:
       - name: Check source versions
         id: version
         shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
         run: |
           test "$(uname -m)" = arm64
           test "$(git -C jxscript rev-parse HEAD)" = "$JXSCRIPT_COMMIT"
           version=$(sed -n 's/^project(quickjs-napi VERSION \([0-9][0-9.]*\) LANGUAGES C)$/\1/p' jxnode/CMakeLists.txt)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            test "$GITHUB_REF_NAME" = "jxnode-v$version"
+          release_tag="$REQUESTED_TAG"
+          if [[ "$GITHUB_REF_TYPE" == tag && -z "$release_tag" ]]; then
+            release_tag="$GITHUB_REF_NAME"
+          fi
+          if [[ -n "$release_tag" ]]; then
+            if [[ "$release_tag" != "jxnode-v$version" ]]; then
+              echo "::error::Expected release tag jxnode-v$version, got $release_tag"
+              exit 1
+            fi
           fi
           echo "PACKAGE=jxnode-$version-macos-arm64" >> "$GITHUB_ENV"
           echo "archive=jxnode-$version-macos-arm64" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
 
       - name: Build and install
         shell: bash
@@ -83,9 +100,11 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.ref_type == 'tag'
+    if: needs.package.outputs.release_tag != ''
     needs: package
     runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-${{ needs.package.outputs.release_tag }}
     permissions:
       contents: write
     steps:
@@ -98,8 +117,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE: ${{ needs.package.outputs.archive }}
+          RELEASE_TAG: ${{ needs.package.outputs.release_tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "dist/$PACKAGE.zip" dist/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "JXNode ${GITHUB_REF_NAME#jxnode-v}" \
-            --notes "Experimental macOS arm64 release with partial Node.js compatibility. Includes the five Node.js homepage examples and a built-in local static server. The binary is not notarized. If macOS blocks the download, see [building from source](https://github.com/jaxcore/jxnode/blob/$GITHUB_SHA/README.md#build-and-run-on-macos)."
+          (cd dist && sha256sum -c SHA256SUMS)
+          if draft=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == true ]]; then
+              gh release upload "$RELEASE_TAG" "dist/$PACKAGE.zip" dist/SHA256SUMS \
+                --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+            else
+              echo "Release $RELEASE_TAG is already published."
+            fi
+          else
+            gh release create "$RELEASE_TAG" "dist/$PACKAGE.zip" dist/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "JXNode ${RELEASE_TAG#jxnode-v}" \
+              --notes "Experimental macOS arm64 release with partial Node.js compatibility. Includes the five Node.js homepage examples and a built-in local static server. The binary is not notarized. If macOS blocks the download, see [building from source](https://github.com/jaxcore/jxnode/blob/$RELEASE_TAG/README.md#build-and-run-on-macos)."
+          fi
